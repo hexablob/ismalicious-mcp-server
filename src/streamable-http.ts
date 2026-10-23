@@ -75,6 +75,10 @@ export const KEY_CHECK_TTL_MS = 5 * 60_000;
  */
 export const REMOTE_TOOL_TIMEOUTS_MS: Readonly<Record<string, number>> = {
   check_indicators: 50_000,
+  // A lockfile is parsed and matched in the request; under the edge's read
+  // timeout like check_indicators.
+  watch_dependencies: 45_000,
+  watch_domain: 30_000,
 };
 
 /**

@@ -1,7 +1,7 @@
 {
   "name": "@ismalicious/mcp-server",
-  "version": "0.7.1",
-  "description": "MCP server for isMalicious threat intelligence \u2014 reputation verdicts for IPs, domains, URLs, file hashes, email addresses, phone numbers and breached passwords, CVE lookups (CVSS, EPSS, KEV), the isinjected prompt-injection gate for AI agents and email-message scanning for phishing and malware",
+  "version": "0.8.0",
+  "description": "MCP server for isMalicious threat intelligence \u2014 reputation verdicts for IPs, domains, URLs, file hashes, email addresses, phone numbers and breached passwords, CVE lookups (CVSS, EPSS, KEV), the CVEs exploited in the wild, vulnerability monitoring of a website or a lockfile, the isinjected prompt-injection gate for AI agents and email-message scanning for phishing and malware",
   "mcpName": "com.ismalicious/mcp-server",
   "keywords": [
     "mcp",
@@ -14,6 +14,8 @@
     "cve",
     "epss",
     "kev",
+    "exploited-cves",
+    "vulnerability-monitoring",
     "email-security",
     "phishing",
     "prompt-injection",

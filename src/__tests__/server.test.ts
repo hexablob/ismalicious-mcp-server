@@ -150,6 +150,10 @@ describe("tools/list", () => {
       "check_indicators",
       "check_password_exposure",
       "scan_email",
+      "exploited_cves",
+      "watch_domain",
+      "watch_dependencies",
+      "ack_finding",
     ]);
   });
 
@@ -170,6 +174,12 @@ describe("tools/list", () => {
     ];
     const readOnly = {
       readOnlyHint: true,
+      idempotentHint: true,
+      openWorldHint: true,
+    };
+    const watch = {
+      readOnlyHint: false,
+      destructiveHint: false,
       idempotentHint: true,
       openWorldHint: true,
     };
@@ -222,6 +232,37 @@ describe("tools/list", () => {
         annotations: readOnly,
       },
       {
+        name: "exploited_cves",
+        title: "CVEs exploited in the wild",
+        annotations: readOnly,
+      },
+      {
+        name: "watch_domain",
+        title: "Watch a domain's stack for vulnerabilities",
+        annotations: watch,
+      },
+      {
+        name: "watch_dependencies",
+        title: "Watch a project's dependencies for vulnerabilities",
+        annotations: watch,
+      },
+      {
+        name: "ack_finding",
+        title: "Acknowledge a vulnerability finding",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      // Keyless, so listed in bootstrap mode too.
+      {
+        name: "exploited_cves",
+        title: "CVEs exploited in the wild",
+        annotations: readOnly,
+      },
+      {
         name: "bootstrap_key",
         title: "Mint a free API key",
         annotations: {
@@ -243,7 +284,7 @@ describe("tools/list", () => {
     }
   });
 
-  it("lists only bootstrap_key when no key is configured", async () => {
+  it("lists only the keyless tools when no key is configured", async () => {
     const res = await make(stubHttp(), { apiKeyHeader: null }).handle({
       jsonrpc: "2.0",
       id: 2,
@@ -252,7 +293,8 @@ describe("tools/list", () => {
     const names = (res?.result as { tools: { name: string }[] }).tools.map(
       (t) => t.name,
     );
-    expect(names).toEqual(["bootstrap_key"]);
+    // `/cve/exploited` answers without a key (IP rate limit).
+    expect(names).toEqual(["exploited_cves", "bootstrap_key"]);
   });
 });
 
@@ -1911,7 +1953,7 @@ describe("bootstrap_key", () => {
       id: 2,
       method: "tools/list",
     });
-    expect((list?.result as { tools: unknown[] }).tools).toHaveLength(9);
+    expect((list?.result as { tools: unknown[] }).tools).toHaveLength(13);
   });
 
   it("explains the one-per-IP-per-day limit on 429", async () => {

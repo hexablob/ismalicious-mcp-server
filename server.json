@@ -3,14 +3,14 @@
   "name": "com.ismalicious/mcp-server",
   "title": "isMalicious threat intelligence for AI agents",
   "description": "Reputation for IPs, domains, URLs, hashes, emails, phones; CVEs; injection and email scans",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "websiteUrl": "https://ismalicious.com/prompt-injection-scanner",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@ismalicious/mcp-server",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "transport": {
         "type": "stdio"
       },
@@ -35,7 +35,7 @@
         },
         {
           "name": "ISMALICIOUS_TIMEOUT_MS",
-          "description": "Replaces every tool's timeout, in milliseconds (defaults: gate 15000, check_indicator 25000, CVE 10000, search_indicators 20000, check_indicators 60000, check_password_exposure 10000, scan_email 20000). ISMALICIOUS_TIMEOUT_<TOOL>_MS, e.g. ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS, sets one tool's timeout and wins over it",
+          "description": "Replaces every tool's timeout, in milliseconds (defaults: gate 15000, check_indicator 25000, CVE and exploited_cves 10000, search_indicators 20000, check_indicators 60000, check_password_exposure 10000, scan_email 20000, watch_domain 30000, watch_dependencies 45000, ack_finding 10000). ISMALICIOUS_TIMEOUT_<TOOL>_MS, e.g. ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS, sets one tool's timeout and wins over it",
           "isRequired": false,
           "isSecret": false
         },

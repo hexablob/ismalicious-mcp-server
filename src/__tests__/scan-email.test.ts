@@ -179,7 +179,7 @@ describe("scan_email request", () => {
       (without?.result as { tools: { name: string }[] }).tools.map(
         (t) => t.name,
       ),
-    ).toEqual(["bootstrap_key"]);
+    ).not.toContain("scan_email");
   });
 });
 

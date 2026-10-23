@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-10-23
+
+### Added
+
+- `exploited_cves`: the CVEs with attested exploitation in the last `days`
+  (default 7, at most 30), `confirmed` (CISA KEV, CISA SSVC active, or two
+  independent catalogues) or `reported` (one catalogue), confirmed first, each
+  with severity, CVSS, EPSS, first and last exploitation evidence, KEV date,
+  whether a patch exists, the sources, and how many indicators in the dataset
+  were tagged with it this week (absent when unknown, never 0). `GET
+/cve/exploited`; works without a key (IP rate limit), so it is also offered
+  in bootstrap mode. Cached 10 minutes.
+- `watch_domain`: start vulnerability monitoring of a public website (`POST
+/surveillance/sources`, kind `DOMAIN`). Returns the source, the components
+  read and the findings already open with priority and fix. Uses one watched
+  source of the plan; a domain already watched is returned as it is.
+- `watch_dependencies`: the same for a project's lockfile or SBOM text
+  (package-lock.json, composer.lock, requirements.txt, Gemfile.lock,
+  Cargo.lock, CycloneDX JSON; at most 5 MiB), dev dependencies left out
+  unless `includeDev`. The content is sent, never a path.
+- `ack_finding`: set one finding's status (`ACKNOWLEDGED`, `PATCHED`,
+  `NOT_AFFECTED`, `SNOOZED` with `snoozedUntil`, at most 90 days ahead)
+  through `POST /surveillance/findings/bulk-status`; an id of another
+  organization reads as not found.
+- The three monitoring tools are the first that change the account:
+  `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`.
+  A source-quota refusal (402) says how to free or buy a source.
+
 ## [0.7.1] - 2026-10-22
 
 ### Fixed

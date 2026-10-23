@@ -83,6 +83,10 @@ const ARGS: Record<string, Record<string, unknown>> = {
   check_indicators: { indicators: ["evil.example"] },
   check_password_exposure: { sha1: "5baa61e4c9b93f3f0682250b6cf8331b7ee68fd8" },
   scan_email: { eml: "From: a@b.test\r\n\r\nhello" },
+  exploited_cves: {},
+  watch_domain: { domain: "shop.example.com" },
+  watch_dependencies: { content: '{"lockfileVersion":3}', name: "shop" },
+  ack_finding: { findingId: "xfnd_1", status: "ACKNOWLEDGED" },
   bootstrap_key: { email: "a@b.co" },
 };
 

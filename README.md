@@ -93,11 +93,16 @@ What differs from the local server:
   for the same key, so a repeat within its lifetime is still free. The
   environment variables below do not apply.
 
-Every tool is read-only (`readOnlyHint: true`). For a gateway that only lets
-certified read-only tools run without confirmation, such as OpenSRE's MCP
-gateway, all eight remote tools qualify: `scan_before_use`, `check_url`,
+Every lookup tool is read-only (`readOnlyHint: true`). For a gateway that only
+lets certified read-only tools run without confirmation, such as OpenSRE's MCP
+gateway, nine remote tools qualify: `scan_before_use`, `check_url`,
 `check_indicator`, `get_cve`, `recent_cves`, `search_indicators`,
-`check_indicators`, `scan_email`.
+`check_indicators`, `scan_email`, `exploited_cves`. The three
+vulnerability-monitoring tools added in 0.8.0 change the account and say so
+(`readOnlyHint: false`, `destructiveHint: false`): `watch_domain` and
+`watch_dependencies` start watching a source (`idempotentHint: true`: adding
+it again returns the one already watched), `ack_finding` sets a finding's
+status.
 
 To serve it yourself, `@ismalicious/mcp-server/streamable-http` exports
 `handleStreamableHttp(request, options)` on web-standard `Request` and
@@ -116,6 +121,10 @@ To serve it yourself, `@ismalicious/mcp-server/streamable-http` exports
 | `check_indicators`        | Up to 100 indicators of any of the six kinds in one call: per row `malicious`, `recommendedAction` (block/escalate/review/monitor/allow/unverified), risk, blocklist count, categories, `lookupStatus`, `infrastructure`. **Each unique indicator sent charges one request**, including rows the API cannot type; SHA-512, TLSH and ssdeep rows are refused locally and cost nothing. Plans cap the batch (Free 10, Basic 50, Pro 100).                                                                                                                                                                             | 1 request per indicator                                                  |
 | `check_password_exposure` | Whether a password, or its SHA-1 or NTLM hash, is in known breach dumps (Have I Been Pwned's Pwned Passwords) and how many times. A password is hashed locally; only the first 5 hex digits of the hash are sent.                                                                                                                                                                                                                                                                                                                                                                                                   | 1 request                                                                |
 | `scan_email`              | Scan one email message for phishing and malware: raw `eml` or parsed `message`. `verdict` (malicious/suspicious/clean/inconclusive), `recommendedAction` (quarantine/review/warn/deliver), risk 0-100, a `headline` to relay, the strongest `reasons`, `coverage.skipped`. `malicious` needs a listing in the dataset; `clean` needs your own system's DMARC pass and a sender domain the dataset knows as established; `deliver` never releases a message another engine held. From a raw message, attachments are also read for structure; it never runs an attachment or fetches a link.                         | 1 scan per message                                                       |
+| `exploited_cves`          | CVEs with attested exploitation in the last `days` (default 7): `confirmed` (CISA KEV, CISA SSVC active, or two independent catalogues) or `reported` (one), confirmed first, with severity, CVSS, EPSS, first and last evidence, KEV date, patch, sources and the indicators tagged with each this week (absent when unknown). Works without a key.                                                                                                                                                                                                                                                                | 1 request with a key; IP rate limit without                              |
+| `watch_domain`            | Start vulnerability monitoring of a public website: its headers, generator tag, versioned scripts and ports are read now and daily, each versioned component matched against CVEs. Returns the source, the components and the open findings with priority and fix.                                                                                                                                                                                                                                                                                                                                                  | 1 watched source of the plan                                             |
+| `watch_dependencies`      | Start vulnerability monitoring of a project from its lockfile or SBOM text (package-lock.json, composer.lock, requirements.txt, Gemfile.lock, Cargo.lock, CycloneDX JSON; at most 5 MiB). Dependencies matched by version against OSV and NVD ranges, dev dependencies left out by default.                                                                                                                                                                                                                                                                                                                         | 1 watched source of the plan                                             |
+| `ack_finding`             | Set one finding's status: `ACKNOWLEDGED`, `PATCHED`, `NOT_AFFECTED`, or `SNOOZED` until a date (90 days at most). It reopens by itself on KEV or reported exploitation.                                                                                                                                                                                                                                                                                                                                                                                                                                             | —                                                                        |
 | `bootstrap_key`           | Only without a configured key: mint a free key from an email, one per IP per day.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                                                        |
 
 The default search API reads a bare keyword as its `.com` (`paypal` →
@@ -560,9 +569,10 @@ nothing.
 
 ## Timeouts and cancellation
 
-Gate tools 15 s, `check_indicator` 25 s, CVE tools 10 s, `search_indicators`
-20 s, `check_indicators` 60 s, `check_password_exposure` 10 s, `scan_email`
-20 s, `bootstrap_key` 15 s. `ISMALICIOUS_TIMEOUT_MS`
+Gate tools 15 s, `check_indicator` 25 s, CVE tools 10 s (`exploited_cves`
+included), `search_indicators` 20 s, `check_indicators` 60 s,
+`check_password_exposure` 10 s, `scan_email` 20 s, `watch_domain` 30 s,
+`watch_dependencies` 45 s, `ack_finding` 10 s, `bootstrap_key` 15 s. `ISMALICIOUS_TIMEOUT_MS`
 replaces all of them; `ISMALICIOUS_TIMEOUT_<TOOL>_MS` (for example
 `ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS=3000`) sets one tool's and wins. A
 `notifications/cancelled` from the client aborts the HTTP call; the cancelled
@@ -592,12 +602,12 @@ What the server itself does to answer sooner:
   skip).
 - **Result cache**: a successful result is replayed to an identical call —
   same key, tool and normalised arguments — for 60 s (`check_indicator`,
-  `check_indicators`, `check_url`), 1 h (`get_cve`) or 5 min (`recent_cves`,
-  `search_indicators`). A result that lists pending facets is never
+  `check_indicators`, `check_url`), 1 h (`get_cve`), 10 min
+  (`exploited_cves`) or 5 min (`recent_cves`, `search_indicators`). A result that lists pending facets is never
   replayed: the re-check it invites goes to the API. A
   replay costs no request and says so (`meta.cached`, `meta.ageSec`, or a
-  top-level `_cache`). `scan_before_use`, `scan_email`, `bootstrap_key` and
-  errors are never cached. `ISMALICIOUS_CACHE_TTL_S` caps or (with `0`) disables it.
+  top-level `_cache`). `scan_before_use`, `scan_email`, `bootstrap_key`, the
+  three monitoring writes and errors are never cached. `ISMALICIOUS_CACHE_TTL_S` caps or (with `0`) disables it.
 - **Shared calls**: identical calls in flight share one request, a result
   with pending facets included. A defanged and a plain form of one indicator
   are one call; each caller still gets its own `input`.
