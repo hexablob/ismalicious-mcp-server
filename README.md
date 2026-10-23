@@ -3,8 +3,9 @@
 A zero-dependency [Model Context Protocol](https://modelcontextprotocol.io)
 server that gives an AI agent isMalicious threat intelligence: reputation
 verdicts for IP addresses, domains, URLs, file hashes, email addresses and
-phone numbers, the CVE catalog, and the isinjected gate that scans untrusted
-content for prompt injection before the agent acts on it.
+phone numbers, the CVE catalog, the isinjected gate that scans untrusted
+content for prompt injection before the agent acts on it, and a scanner that
+reads one whole email message for phishing and malware.
 
 ## Install
 
@@ -30,6 +31,78 @@ free key from an email address and uses it for the session (see below).
 Registry name: `com.ismalicious/mcp-server`
 (<https://registry.modelcontextprotocol.io/v0/servers?search=ismalicious>).
 
+### Remote (Streamable HTTP)
+
+The same server runs at `https://api.ismalicious.com/mcp`, for clients that
+connect to a URL instead of starting a process. Send the key pair with every
+request:
+
+```
+Authorization: Bearer <apiKey>:<apiSecret>
+```
+
+The base64 of `<apiKey>:<apiSecret>`, or an `X-API-KEY` header carrying it,
+works too. Claude Code:
+
+```sh
+claude mcp add --transport http ismalicious https://api.ismalicious.com/mcp \
+  --header "Authorization: Bearer <apiKey>:<apiSecret>"
+```
+
+Clients that take a JSON entry (Cursor and others):
+
+```json
+{
+  "mcpServers": {
+    "ismalicious": {
+      "url": "https://api.ismalicious.com/mcp",
+      "headers": { "Authorization": "Bearer <apiKey>:<apiSecret>" }
+    }
+  }
+}
+```
+
+What differs from the local server:
+
+- **No `check_password_exposure`.** Its promise is that the password never
+  leaves your machine; over HTTP it would reach ours whole. Run the local
+  server for it.
+- **No `bootstrap_key`.** Get a free key at
+  <https://ismalicious.com/app/account>.
+- **Listing needs no key, calling does.** Without a key, `initialize`,
+  `tools/list` and `ping` answer (so directory crawlers see the tools) and
+  any tool call gets 401. A key that is sent is checked against
+  `GET /gate/quota`, which bills nothing, and a refused one gets 401 on any
+  request; an accepted one is not checked again for 5 minutes.
+- **Stateless.** Each POST carries one JSON-RPC message (or a batch of up to
+  10, run in order, with at most one `tools/call`), answered as
+  `application/json`; no session, no SSE stream (`GET` answers 405). A
+  request needs a string or number `id`: without one only `notifications/*`
+  are handled, and anything else is dropped unanswered. Without a key, a body
+  is limited to 64 KiB. A `notifications/cancelled` arrives in another
+  request and cancels nothing; closing the connection cancels the call it
+  carries. The `ismalicious://quota` resource reports the scan meter, never
+  the request headers of earlier calls.
+- **Deadlines.** `check_indicators` stops at 50 s instead of 60 s, under the
+  edge's own timeout; the others keep theirs. A call the client stopped
+  waiting for is still billed, so give the client at least 60 s per call
+  (OpenSRE's MCP gateway: `timeout_seconds` of 90, since its 30 s default
+  covers a listing session and a calling session together).
+- **Billing is the same.** Each tool call costs what it costs locally, and
+  the result cache (see [Latency](#latency)) is shared across your requests
+  for the same key, so a repeat within its lifetime is still free. The
+  environment variables below do not apply.
+
+Every tool is read-only (`readOnlyHint: true`). For a gateway that only lets
+certified read-only tools run without confirmation, such as OpenSRE's MCP
+gateway, all eight remote tools qualify: `scan_before_use`, `check_url`,
+`check_indicator`, `get_cve`, `recent_cves`, `search_indicators`,
+`check_indicators`, `scan_email`.
+
+To serve it yourself, `@ismalicious/mcp-server/streamable-http` exports
+`handleStreamableHttp(request, options)` on web-standard `Request` and
+`Response`.
+
 ## Tools
 
 | Tool                      | What it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Cost                                                                     |
@@ -37,11 +110,12 @@ Registry name: `com.ismalicious/mcp-server`
 | `scan_before_use`         | Prompt-injection scan plus link reputation over a block of untrusted text. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 1 scan                                                                   |
 | `check_url`               | Reputation of one URL, domain or IP before fetching it. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 1 scan                                                                   |
 | `check_indicator`         | The one tool for any single indicator: IP, domain, URL, file hash (MD5, SHA-1, SHA-256), email address or phone number, defanged or not. `verdict` (malicious/suspicious/clean/unknown — never clean for an email address or phone number), a `headline` you can relay verbatim, `recommendedAction` (block/review/allow/unverified), risk 0-100, citing threat blocklists, up to three evidence `reasons`, `infrastructure` (cloud, CDN, Tor exit…), first/last seen, network, registration or file context. `fast` by default (no live DNS, WHOIS or OTX call; a cold hash may wait ~2.5 s on CIRCL). Under 4 KB. | 1 request                                                                |
-| `get_cve`                 | One CVE by id: description, CVSS, EPSS, CISA KEV status and due date, exploitation evidence, references. The only CVE path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | 1 request                                                                |
+| `get_cve`                 | One CVE by id: description, CVSS, EPSS, CISA KEV status and due date, exploitation evidence where recorded (SSVC, Exploit-DB, Nuclei, MSRC), affected packages and fixed versions (OSV.dev), vendor advisories (CSAF), references. No recorded evidence is not proof of no exploitation. The only CVE path.                                                                                                                                                                                                                                                                                                         | 1 request                                                                |
 | `recent_cves`             | Latest CVEs, optional `severity`, at most 20.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 1 request                                                                |
 | `search_indicators`       | Domains the corpus lists that look like a brand or domain — typosquats, homoglyphs, other TLDs or hosts, phishing-word combinations — most dangerous first. `total_hits` counts the upstream sample; `truncated` is true when omission is known, null when unknown. Follow up with `check_indicators` for verdicts.                                                                                                                                                                                                                                                                                                 | 1 request on `api.ismalicious.com`; burst limit only on the default base |
 | `check_indicators`        | Up to 100 indicators of any of the six kinds in one call: per row `malicious`, `recommendedAction` (block/escalate/review/monitor/allow/unverified), risk, blocklist count, categories, `lookupStatus`, `infrastructure`. **Each unique indicator sent charges one request**, including rows the API cannot type; SHA-512, TLSH and ssdeep rows are refused locally and cost nothing. Plans cap the batch (Free 10, Basic 50, Pro 100).                                                                                                                                                                             | 1 request per indicator                                                  |
 | `check_password_exposure` | Whether a password, or its SHA-1 or NTLM hash, is in known breach dumps (Have I Been Pwned's Pwned Passwords) and how many times. A password is hashed locally; only the first 5 hex digits of the hash are sent.                                                                                                                                                                                                                                                                                                                                                                                                   | 1 request                                                                |
+| `scan_email`              | Scan one email message for phishing and malware: raw `eml` or parsed `message`. `verdict` (malicious/suspicious/clean/inconclusive), `recommendedAction` (quarantine/review/warn/deliver), risk 0-100, a `headline` to relay, the strongest `reasons`, `coverage.skipped`. `malicious` needs a listing in the dataset; `clean` needs your own system's DMARC pass and a sender domain the dataset knows as established; `deliver` never releases a message another engine held. From a raw message, attachments are also read for structure; it never runs an attachment or fetches a link.                         | 1 scan per message                                                       |
 | `bootstrap_key`           | Only without a configured key: mint a free key from an email, one per IP per day.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                                                        |
 
 The default search API reads a bare keyword as its `.com` (`paypal` →
@@ -297,6 +371,144 @@ comes; its rows carry no NSRL flag.
 every row, split into `maliciousReturned` and `maliciousOmitted`.
 `search_indicators` does the same with `indicators` past 32 KB.
 
+### `scan_email` example
+
+`scan_email` with a parsed message whose shape alone is suspicious (nothing in
+the dataset lists any of it, so it is a review, never a quarantine):
+
+```json
+{
+  "message": {
+    "headers": [
+      {
+        "name": "From",
+        "value": "\"support@paypal.com\" <noreply@paypal-secure.test>"
+      },
+      { "name": "Reply-To", "value": "helpdesk@gmail.com" }
+    ],
+    "subject": "Your account is limited",
+    "html": "<p>Confirm now: <a href=\"https://login.lookalike.test/verify\">www.paypal.com</a></p>"
+  }
+}
+```
+
+```json
+{
+  "verdict": "suspicious",
+  "recommendedAction": "review",
+  "riskScore": 85,
+  "headline": "Review: The sender's domain imitates a well-known brand.",
+  "reasons": [
+    {
+      "code": "sender.brand_lookalike",
+      "severity": "high",
+      "summary": "The sender's domain imitates a well-known brand.",
+      "evidence": "paypal-secure[.]test pairs PayPal (paypal[.]com) with a word phishing uses"
+    },
+    {
+      "code": "headers.display_name_address",
+      "severity": "high",
+      "summary": "The display name shows one address while the message comes from another.",
+      "evidence": "support@paypal.com <noreply@paypal-secure.test>"
+    },
+    {
+      "code": "link.anchor_mismatch",
+      "severity": "high",
+      "summary": "A link shows one site and opens another.",
+      "evidence": "shows paypal.com opens login[.]lookalike[.]test"
+    },
+    {
+      "code": "headers.display_name_brand",
+      "severity": "medium",
+      "summary": "The display name claims a well-known brand while the message comes from another domain.",
+      "evidence": "PayPal claimed, From noreply@paypal-secure[.]test"
+    },
+    {
+      "code": "headers.reply_to_freemail",
+      "severity": "medium",
+      "summary": "Replies go to a free mail address while the message claims a company domain.",
+      "evidence": "From noreply@paypal-secure.test / Reply-To helpdesk@gmail.com"
+    },
+    {
+      "code": "sender.no_mail_authentication",
+      "severity": "low",
+      "summary": "The sender's domain publishes neither SPF nor DMARC: anyone can send as it.",
+      "evidence": "paypal-secure.test"
+    }
+  ],
+  "sender": {
+    "address": "noreply@paypal-secure.test",
+    "domain": "paypal-secure.test",
+    "displayName": "support@paypal.com",
+    "verdict": "unknown",
+    "replyTo": ["helpdesk@gmail.com"],
+    "posture": "F",
+    "spoofable": true
+  },
+  "authentication": {
+    "status": "unverified",
+    "hint": "No Authentication-Results header from a system you vouched for was read, so a message with nothing against it is inconclusive, never clean. Pass authservId (the id your receiving system writes in that header) or trustAuthenticationResults to let a DMARC pass count."
+  },
+  "links": {
+    "total": 1,
+    "flagged": [
+      {
+        "host": "login[.]lookalike[.]test",
+        "verdict": "unknown",
+        "flags": ["anchor_mismatch"],
+        "shownDomain": "paypal.com"
+      }
+    ]
+  },
+  "attachments": {
+    "total": 0,
+    "unknown": 0,
+    "flagged": []
+  },
+  "injection": {
+    "score": 0
+  },
+  "coverage": {
+    "skipped": [
+      {
+        "check": "authentication",
+        "reason": "no Authentication-Results header from a system you vouched for (context.authservId or trustAuthenticationResults); SPF, DKIM and DMARC are not verified by this scan yet"
+      },
+      {
+        "check": "connecting_ip",
+        "reason": "no public address in the Received chain at or below the trusted boundary"
+      }
+    ]
+  },
+  "meta": {
+    "apiLatencyMs": 2
+  }
+}
+```
+
+The verdict, the action, the score and the headline are the API's; the server
+only keeps the strongest six `reasons`, the links and attachments that carry a
+signal, and what was not checked, and writes hosts defanged (`evil[.]example`)
+so the text can be pasted into a ticket or a chat. `authentication.status` is
+`unverified` unless you name your receiving system (`authservId`, the id it
+writes in `Authentication-Results`) or vouch for every such header
+(`trustAuthenticationResults`): anyone can write one into a message, so
+nothing else is believed, and without it a message with nothing against it is
+`inconclusive`, never `clean`. Even with it, `clean` is kept for a sender domain
+the dataset knows as established (among the 100 000 most visited, not a free
+mailbox): attackers publish DMARC for the domains they register.
+`trustedHops` and `connectingIp` say which
+server delivered the message to yours. Sent as `eml`, attachments are also read
+for structure and never run (`attachments.flagged[].detectedType` and `flags`:
+a program under a document name, macros and remote templates in Office files,
+risky entries or a password in an archive, PDF actions, HTML that rebuilds a
+file), the addresses found inside them are looked up as links
+(`links.flagged[].origin: "attachment"`), and a message attached to it is read
+as a message of its own (`origin: "attached_message"`). Sent as `message`, an
+attachment is its digests and its name, and `coverage.skipped` says so. A
+message over 10 MiB is refused (send `message` with the attachments' digests
+instead). Each message costs one scan of the scan meter, not a request.
+
 ## Errors
 
 Every failure is a result with `isError: true` and this body:
@@ -323,11 +535,34 @@ Every failure is a result with `isError: true` and this body:
 `quota.kind` is `burst`, `monthly`, `daily`, `scans` or `issuance`. A 401 says
 whether no key is configured or the configured one was refused.
 
+A `monthly` or `scans` refusal lasts until `quota.resets_at` (the 1st of next
+month, 00:00 UTC): its `hint` says not to retry before then, and gives the
+next step the API's body offers, also returned as an `upgrade` block:
+
+```json
+"upgrade": {
+  "primary": "upgrade",
+  "url": "https://ismalicious.com/subscribe/pro-monthly?promo=QUOTA10…",
+  "options": [
+    { "plan": "BASIC_MONTHLY", "name": "Basic", "requests_per_month": 2000, "price_monthly_eur": 49, "url": "…" },
+    { "plan": "PRO_MONTHLY", "name": "Pro", "requests_per_month": 10000, "price_monthly_eur": 99, "url": "…" }
+  ],
+  "promo_code": "QUOTA10",
+  "upgrade_required": true
+}
+```
+
+`options` comes with a Free account's refusal; identify one by its `plan`. A
+Basic account gets one `url`, to its account page. `primary: "contact"` (Pro,
+Enterprise) is the Enterprise quote form. `billing_issue: true` (with
+`primary: "billing"`) is a paid subscription on hold: settle the payment, buy
+nothing.
+
 ## Timeouts and cancellation
 
 Gate tools 15 s, `check_indicator` 25 s, CVE tools 10 s, `search_indicators`
-20 s, `check_indicators` 60 s, `check_password_exposure` 10 s, `bootstrap_key`
-15 s. `ISMALICIOUS_TIMEOUT_MS`
+20 s, `check_indicators` 60 s, `check_password_exposure` 10 s, `scan_email`
+20 s, `bootstrap_key` 15 s. `ISMALICIOUS_TIMEOUT_MS`
 replaces all of them; `ISMALICIOUS_TIMEOUT_<TOOL>_MS` (for example
 `ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS=3000`) sets one tool's and wins. A
 `notifications/cancelled` from the client aborts the HTTP call; the cancelled
@@ -361,8 +596,8 @@ What the server itself does to answer sooner:
   `search_indicators`). A result that lists pending facets is never
   replayed: the re-check it invites goes to the API. A
   replay costs no request and says so (`meta.cached`, `meta.ageSec`, or a
-  top-level `_cache`). `scan_before_use`, `bootstrap_key` and errors are never
-  cached. `ISMALICIOUS_CACHE_TTL_S` caps or (with `0`) disables it.
+  top-level `_cache`). `scan_before_use`, `scan_email`, `bootstrap_key` and
+  errors are never cached. `ISMALICIOUS_CACHE_TTL_S` caps or (with `0`) disables it.
 - **Shared calls**: identical calls in flight share one request, a result
   with pending facets included. A defanged and a plain form of one indicator
   are one call; each caller still gets its own `input`.
@@ -376,9 +611,8 @@ By default the server calls `https://ismalicious.com/api`, which forwards to
 the API. Setting `ISMALICIOUS_API_BASE=https://api.ismalicious.com` calls the
 API host directly and skips that hop. `bootstrap_key` still goes to
 `https://ismalicious.com/api` (its route exists only there; see
-`ISMALICIOUS_WEB_BASE`). One billing difference: on the API host
-`search_indicators` is charged one request of the monthly quota, where the
-default base only counts it against the burst rate limit.
+`ISMALICIOUS_WEB_BASE`). Billing is the same on both: `search_indicators`
+is charged one request of the monthly quota on either base.
 
 ## Resource
 

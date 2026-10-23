@@ -45,9 +45,9 @@ describe("initialize", () => {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: { tools: { listChanged: true }, resources: {} },
     });
-    expect((res?.result as { instructions: string }).instructions).toContain(
-      "check_indicator",
-    );
+    const instructions = (res?.result as { instructions: string }).instructions;
+    expect(instructions).toContain("check_indicator");
+    expect(instructions).toContain("scan_email");
   });
 
   it("tells an agent to re-check pending facets once, never in a loop", async () => {
@@ -149,6 +149,7 @@ describe("tools/list", () => {
       "search_indicators",
       "check_indicators",
       "check_password_exposure",
+      "scan_email",
     ]);
   });
 
@@ -213,6 +214,11 @@ describe("tools/list", () => {
       {
         name: "check_password_exposure",
         title: "Check password breach exposure",
+        annotations: readOnly,
+      },
+      {
+        name: "scan_email",
+        title: "Scan an email for phishing and malware",
         annotations: readOnly,
       },
       {
@@ -689,6 +695,39 @@ describe("get_cve / recent_cves", () => {
     }>(res);
     expect(body.kev.listed).toBe(true);
     expect(body.epss.percent).toBe(97.5);
+  });
+
+  it("describes what /cve returns today, not the retired ZeroDayClock fields", async () => {
+    const res = await make().handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
+    const tools = (
+      res?.result as { tools: { name: string; description: string }[] }
+    ).tools;
+    const cveTexts = tools
+      .filter((t) => t.name === "get_cve" || t.name === "recent_cves")
+      .map((t) => t.description);
+    expect(cveTexts).toHaveLength(2);
+    for (const text of cveTexts) {
+      expect(text).not.toMatch(/weaponi|zero-?day/i);
+    }
+    const getCve = cveTexts[0] ?? "";
+    for (const claim of [
+      "CVSS",
+      "EPSS",
+      "KEV",
+      "SSVC",
+      "Exploit-DB",
+      "Nuclei",
+      "affected packages",
+      "vendor advisories",
+    ]) {
+      expect(getCve).toContain(claim);
+    }
+    // Not a field of GET /cve: never claimed.
+    expect(getCve).not.toMatch(/malware famil/i);
   });
 
   it("maps a 404 to not_found with the canonical-route hint", async () => {
@@ -1694,7 +1733,10 @@ describe("check_indicators", () => {
     }
     const search =
       tools.find((t) => t.name === "search_indicators")?.description ?? "";
-    expect(search).toContain("not charged on the monthly quota");
+    // Both hosts meter a search on the monthly quota since 2026-10-04: the
+    // default base used to let a FREE key search without limit.
+    expect(search).toContain("one request of the monthly quota");
+    expect(search).not.toContain("not charged");
   });
 
   it("refuses more than 100 indicators before spending a request", async () => {
@@ -1869,12 +1911,19 @@ describe("bootstrap_key", () => {
       id: 2,
       method: "tools/list",
     });
-    expect((list?.result as { tools: unknown[] }).tools).toHaveLength(8);
+    expect((list?.result as { tools: unknown[] }).tools).toHaveLength(9);
   });
 
   it("explains the one-per-IP-per-day limit on 429", async () => {
+    // The body `/api/keys/instant` answers when its MCP bucket is spent.
     const http = stubHttp({
-      post: vi.fn(async () => response(429, { error: "Rate limit exceeded" })),
+      post: vi.fn(async () =>
+        response(429, {
+          error: "Rate limit exceeded",
+          message:
+            "One API key per address per day on this channel. Use the key already issued, or read it from https://ismalicious.com/app/account.",
+        }),
+      ),
     });
     const res = await make(http, { apiKeyHeader: null }).handle(
       call("bootstrap_key", { email: "a@b.co" }),

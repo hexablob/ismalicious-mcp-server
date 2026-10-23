@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  AFFECTED_PACKAGES_MAX,
   deriveReferences,
   normalizeCveId,
   projectCve,
   projectRecentCves,
+  VENDOR_ADVISORIES_MAX,
 } from "../cve.js";
 
 describe("normalizeCveId", () => {
@@ -68,9 +70,6 @@ describe("projectCve", () => {
       },
       exploitation: {
         ssvc: "active",
-        weaponized: true,
-        zeroDay: true,
-        exploitCount: 12,
         msrcExploited: false,
         nucleiTemplate: true,
       },
@@ -85,6 +84,105 @@ describe("projectCve", () => {
     ]);
     expect(p.references).toEqual(enriched.references);
     expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(4096);
+  });
+
+  it("never reports the retired ZeroDayClock fields", () => {
+    // NOT NULL DEFAULT false since the source died on 2026-09-16: a CVE
+    // catalogued after that reads "not weaponized, not a zero-day".
+    const p = projectCve(
+      {
+        id: "CVE-2026-50000",
+        ssvcExploitation: "active",
+        zdcIsWeaponized: false,
+        zdcIsZeroDay: false,
+        zdcExploitCount: 0,
+      },
+      "CVE-2026-50000",
+    );
+    expect(p.exploitation).toEqual({ ssvc: "active" });
+    expect(JSON.stringify(p)).not.toMatch(/weaponi|zero.?day|exploitCount/i);
+    expect(JSON.stringify(projectCve(enriched, enriched.id))).not.toMatch(
+      /weaponi|zero.?day|exploitCount/i,
+    );
+  });
+
+  it("carries affected packages and vendor advisories, capped, with the totals", () => {
+    const affectedPackages = Array.from({ length: 30 }, (_, i) => ({
+      ecosystem: "Ubuntu:22.04:LTS",
+      package: `liblog4j2-java-${i}`,
+      introduced: "0",
+      fixed: i % 2 ? null : "2.17.1-0ubuntu1",
+      osvId: `UBUNTU-CVE-2021-44228-${i}`,
+      source: "osv",
+      sourceLicense: "CC-BY-4.0",
+    }));
+    const vendorAdvisories = Array.from({ length: 12 }, (_, i) => ({
+      advisoryId: `RHSA-2021:${5000 + i}`,
+      publisher: "Red Hat",
+      title: `Important: log4j security update ${"x".repeat(200)}`,
+      url: `https://access.redhat.com/errata/RHSA-2021:${5000 + i}`,
+      productStatus: { known_affected: ["a", "b"] },
+      publishedAt: "2021-12-14T00:00:00+00:00",
+      updatedAt: "2021-12-15T00:00:00+00:00",
+      source: "csaf-redhat",
+      sourceLicense: "CC-BY-4.0",
+    }));
+    const p = projectCve(
+      {
+        ...enriched,
+        description: "d".repeat(2000),
+        affectedPackages: [{ ecosystem: "npm" }, ...affectedPackages],
+        vendorAdvisories,
+      },
+      "CVE-2021-44228",
+    );
+
+    expect(p.affectedPackages).toHaveLength(AFFECTED_PACKAGES_MAX);
+    expect(p.affectedPackages?.[0]).toEqual({
+      ecosystem: "Ubuntu:22.04:LTS",
+      package: "liblog4j2-java-0",
+      introduced: "0",
+      fixed: "2.17.1-0ubuntu1",
+    });
+    expect(p.affectedPackages?.[1]).not.toHaveProperty("fixed");
+    // The row without a package name is dropped, not counted.
+    expect(p.affectedPackagesTotal).toBe(30);
+    expect(p.vendorAdvisories).toHaveLength(VENDOR_ADVISORIES_MAX);
+    expect(p.vendorAdvisories?.[0]).toMatchObject({
+      publisher: "Red Hat",
+      id: "RHSA-2021:5000",
+      url: "https://access.redhat.com/errata/RHSA-2021:5000",
+    });
+    expect(p.vendorAdvisories?.[0]?.title?.length).toBe(100);
+    expect(p.vendorAdvisoriesTotal).toBe(12);
+    expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(4096);
+  });
+
+  it("omits the lists and totals when the API sends none, or all of them fit", () => {
+    const none = projectCve(enriched, "CVE-2021-44228");
+    expect(none).not.toHaveProperty("affectedPackages");
+    expect(none).not.toHaveProperty("vendorAdvisories");
+
+    const few = projectCve(
+      {
+        affectedPackages: [
+          {
+            ecosystem: "Maven",
+            package: "org.apache.logging.log4j:log4j-core",
+          },
+        ],
+        vendorAdvisories: [{ advisoryId: "cisco-sa-1", publisher: "Cisco" }],
+      },
+      "CVE-2021-44228",
+    );
+    expect(few.affectedPackages).toEqual([
+      { ecosystem: "Maven", package: "org.apache.logging.log4j:log4j-core" },
+    ]);
+    expect(few.vendorAdvisories).toEqual([
+      { publisher: "Cisco", id: "cisco-sa-1" },
+    ]);
+    expect(few).not.toHaveProperty("affectedPackagesTotal");
+    expect(few).not.toHaveProperty("vendorAdvisoriesTotal");
   });
 
   it("works against the pre-0.2 body: no KEV, no EPSS, derived references", () => {

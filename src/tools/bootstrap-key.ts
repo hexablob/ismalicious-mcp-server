@@ -15,6 +15,18 @@ import { fail, ok, type ToolDefinition } from "./types.js";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * The issuance limiter's own 429 (`/api/keys/instant`, MCP and web buckets):
+ * the only refusal that means this address was already issued a key today.
+ * Any other 429 on the way keeps the generic envelope — telling an agent to
+ * "use the key already issued" when none was is a dead end.
+ */
+const ISSUANCE_REFUSAL = /^(One API key per address per day|Too many API keys)/;
+
+export function isIssuanceRefusal(message: string | undefined): boolean {
+  return ISSUANCE_REFUSAL.test(message ?? "");
+}
+
 export const bootstrapKey: ToolDefinition = {
   name: "bootstrap_key",
   title: "Mint a free API key",
@@ -62,7 +74,7 @@ export const bootstrapKey: ToolDefinition = {
     );
     if (!fetched.ok) {
       const err = fetched.error;
-      if (err.status === 429) {
+      if (err.status === 429 && isIssuanceRefusal(err.message)) {
         err.quota = {
           ...(err.quota ?? { kind: "issuance" }),
           kind: "issuance",

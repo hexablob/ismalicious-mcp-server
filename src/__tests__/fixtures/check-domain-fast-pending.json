@@ -20,6 +20,22 @@
       "confidenceBase": 80.0
     }
   ],
+  "certificateFacts": {
+    "status": "not_applicable",
+    "live": null,
+    "ctHistory": {
+      "source": "crt.sh",
+      "status": "not_applicable",
+      "via": null,
+      "fetchedAt": null,
+      "stale": false,
+      "currentCount": null,
+      "totalSeen": null,
+      "truncated": false,
+      "rows": [],
+      "error": null
+    }
+  },
   "riskScore": {
     "score": 24,
     "level": "low",
@@ -36,7 +52,7 @@
         "weight": 0.23,
         "score": 34.0,
         "contribution": 7.82,
-        "description": "WHOIS age, TLD, TLS, and Microsoft-tenant signals (combined)"
+        "description": "WHOIS age, TLD, TLS, and Microsoft-tenant signals (combined); certificate not applicable to this name, scored neutral"
       },
       {
         "name": "Context",
@@ -220,6 +236,10 @@
       ],
       "facetFreshness": {}
     },
+    "certificates": {
+      "state": "not_applicable",
+      "source": null
+    },
     "providerAgreement": {
       "status": "disagreement",
       "summary": "1 cross-provider signal detected (risk -6, confidence -5).",
@@ -271,7 +291,6 @@
     "dns",
     "whois",
     "geo",
-    "certificates",
     "otx"
   ]
 }

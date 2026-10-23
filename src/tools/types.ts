@@ -13,6 +13,8 @@ export interface ToolContext {
   http: HttpClient;
   signal: AbortSignal;
   keyConfigured: boolean;
+  /** Served by the remote (Streamable HTTP) transport, not over stdio. */
+  remote: boolean;
   /** Called by `bootstrap_key` once a pair has been minted. */
   setApiKey(pair: { apiKey: string; apiSecret: string }): void;
   now(): Date;
@@ -65,6 +67,12 @@ export interface ToolDefinition {
   requiresKey: boolean;
   /** Only listed while no key is configured. */
   bootstrapOnly?: boolean;
+  /**
+   * Offered only when the server runs on the caller's machine (stdio): its
+   * privacy promise rests on the input never leaving it. Hidden and refused
+   * by the remote transport.
+   */
+  localOnly?: boolean;
   timeoutMs: number;
   /**
    * Result size ceiling handed to `capResult`; defaults to

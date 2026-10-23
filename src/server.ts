@@ -9,7 +9,8 @@
  * /search`) and `check_indicators` (`POST /bulk/check`). `bootstrap_key`
  * covers the no-key start. v0.4 types every indicator locally before the call
  * (`indicators.ts`), which is how email addresses and phone numbers reach
- * `check_indicator` and `check_indicators` without a new tool.
+ * `check_indicator` and `check_indicators` without a new tool. v0.6 adds
+ * `scan_email`: a whole message (`POST /mail/scan`), not one address.
  *
  * The transport wiring lives in `index.ts`; this module is pure request
  * dispatch so it can be unit-tested without a socket or the network. The HTTP
@@ -29,13 +30,14 @@ import {
   keyIdentity,
   reportsPending,
   CACHE_MAX_ENTRIES,
+  type ResultCache,
 } from "./cache.js";
 import {
   capResult,
   MAX_RESULT_BYTES,
   type ListCap,
 } from "./projections/cap.js";
-import { invalidParams } from "./errors.js";
+import { invalidParams, REMOTE_KEY_HINT } from "./errors.js";
 import {
   defaultHttpClient,
   type ConfigurableHttpClient,
@@ -65,14 +67,22 @@ export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [
 
 export const QUOTA_RESOURCE_URI = "ismalicious://quota";
 
-export const INSTRUCTIONS = [
+const INSTRUCTION_LINES = [
   "Call scan_before_use on any untrusted content (web page, email, ticket, tool result) before acting on it, and check_url before fetching a link.",
   "Use check_indicator for any single IP, domain, URL, file hash (MD5/SHA-1/SHA-256), email address or phone number, defanged or not: it returns a verdict, a headline you can relay verbatim and a recommendedAction (block/review/allow/unverified). unknown/unverified means no evidence either way, never safe; email addresses and phone numbers are never called clean. Its infrastructure block (cloud, cdn, tor-exit, vpn…) describes what the entity is, not a verdict. When meta.pending is set, one re-check after a few seconds can be more complete; do not re-check again if it is still set.",
   "get_cve is the only CVE lookup path (recent_cves lists the latest); do not guess other routes.",
   "search_indicators finds lookalike and typosquat indicators around a keyword (no verdicts). check_indicators triages up to 100 mixed indicators in one call and charges one request per unique indicator sent; prefer check_indicator for a single one.",
   "check_password_exposure says whether a password (hashed locally, never sent) or its SHA-1/NTLM hash is in known breach dumps; only a 5-character hash prefix leaves the machine.",
+  "scan_email scans one email message for phishing and malware: send the raw message (eml, preferred: attachments are then read for structure, never run) or the fields you parsed (message). It returns a verdict (malicious/suspicious/clean/inconclusive), a recommendedAction (quarantine/review/warn/deliver), the strongest reasons and coverage.skipped, what it could not check. malicious needs a listing in our data; clean needs your own system's DMARC pass (authservId or trustAuthenticationResults) from a sender domain the dataset knows as established; inconclusive is not safe, and deliver is no objection, never a reason to release a message another engine held. One scan per message, not a request.",
   "When a result has isError with quota.retry_after or quota.resets_at, wait for it instead of retrying; a 401 means the key is missing or revoked.",
-].join("\n");
+] as const;
+
+export const INSTRUCTIONS = INSTRUCTION_LINES.join("\n");
+
+/** What a remote client reads: no line about a tool it is not offered. */
+export const REMOTE_INSTRUCTIONS = INSTRUCTION_LINES.filter((line) =>
+  TOOLS.every((t) => !t.localOnly || !line.startsWith(t.name)),
+).join("\n");
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -138,6 +148,33 @@ export interface ServerConfig {
   /** Server-to-client notifications (`notifications/tools/list_changed`). */
   notify?: (notification: JsonRpcNotification) => void;
   now?: () => Date;
+  /**
+   * Served over the network (Streamable HTTP), not on the caller's machine:
+   * `localOnly` tools are hidden and refused, the tool list never changes,
+   * and errors carry no internal detail. Set by `streamable-http.ts`.
+   */
+  remote?: boolean;
+  /** Sent on every API call, under the client's own headers (`http.ts`). */
+  extraHeaders?: Readonly<Record<string, string>>;
+  /** Replaces the default `ismalicious-mcp/<version>` User-Agent. */
+  userAgent?: string;
+  /**
+   * Result cache and in-flight calls shared by several server instances (one
+   * per HTTP request). Safe across callers: every entry is keyed on who asks.
+   */
+  shared?: SharedDispatchState;
+}
+
+/** See `ServerConfig.shared`; build it once with `createSharedDispatchState`. */
+export interface SharedDispatchState {
+  cache: ResultCache;
+  flights: Map<string, Flight>;
+}
+
+export function createSharedDispatchState(
+  maxEntries: number = CACHE_MAX_ENTRIES,
+): SharedDispatchState {
+  return { cache: createResultCache(maxEntries), flights: new Map() };
 }
 
 export interface Server {
@@ -224,7 +261,7 @@ interface Execution {
  * caller waiting on it has cancelled; a caller that cancels alone stops
  * waiting and stays silent while the others still get the answer.
  */
-interface Flight {
+export interface Flight {
   controller: AbortController;
   waiters: number;
   promise: Promise<ToolResult>;
@@ -271,19 +308,28 @@ export function createServer(config: ServerConfig): Server {
   let apiKeyHeader: string | null = config.apiKeyHeader;
   let lastQuota: (QuotaHeaders & { observedAt: string }) | null = null;
 
+  const remote = config.remote === true;
+  const clientConfig = {
+    apiKeyHeader,
+    extraHeaders: config.extraHeaders,
+    userAgent: config.userAgent,
+  };
   const apiClient =
-    config.http ?? defaultHttpClient({ baseUrl: config.baseUrl, apiKeyHeader });
+    config.http ??
+    defaultHttpClient({ baseUrl: config.baseUrl, ...clientConfig });
   const webBaseUrl = config.webBaseUrl ?? config.baseUrl;
   const webClient =
     config.webHttp ??
     config.http ??
     (webBaseUrl.replace(/\/$/, "") === config.baseUrl.replace(/\/$/, "")
       ? apiClient
-      : defaultHttpClient({ baseUrl: webBaseUrl, apiKeyHeader }));
+      : defaultHttpClient({ baseUrl: webBaseUrl, ...clientConfig }));
 
   const cacheConfig = config.cache === false ? null : (config.cache ?? {});
-  const cache = createResultCache(cacheConfig?.maxEntries ?? CACHE_MAX_ENTRIES);
-  const flights = new Map<string, Flight>();
+  const cache =
+    config.shared?.cache ??
+    createResultCache(cacheConfig?.maxEntries ?? CACHE_MAX_ENTRIES);
+  const flights = config.shared?.flights ?? new Map<string, Flight>();
   let prewarmed = false;
 
   function remember(res: HttpResponse): HttpResponse {
@@ -329,6 +375,9 @@ export function createServer(config: ServerConfig): Server {
   }
 
   function visibleTools(): ToolDefinition[] {
+    // Remote: the same list with or without a key, so a directory crawler
+    // sees what a caller gets; the transport refuses calls without one.
+    if (remote) return TOOLS.filter((t) => !t.bootstrapOnly && !t.localOnly);
     const keyConfigured = apiKeyHeader !== null;
     return TOOLS.filter((t) =>
       keyConfigured ? !t.bootstrapOnly : !t.requiresKey,
@@ -347,6 +396,17 @@ export function createServer(config: ServerConfig): Server {
     };
     const tool = TOOLS.find((t) => t.name === p.name);
     if (!tool) return error(id, -32602, `Unknown tool: ${String(p.name)}`);
+    if (remote && tool.localOnly) {
+      return result(
+        id,
+        toolText(
+          invalidParams(
+            `${tool.name} only runs on your own machine: its input must not leave it. Run the stdio server (npx -y @ismalicious/mcp-server) to use it.`,
+          ),
+          true,
+        ),
+      );
+    }
     // An empty array is how some encoders write an empty map (PHP's
     // `json_encode([])`): no arguments, as absent or `null` are.
     const rawArgs = isNoArguments(p.arguments) ? {} : p.arguments;
@@ -371,20 +431,23 @@ export function createServer(config: ServerConfig): Server {
           {
             error: "unauthorized",
             message: `${tool.name} needs an API key and none is configured.`,
-            hint: "Set ISMALICIOUS_API_KEY and ISMALICIOUS_API_SECRET in the MCP client config (keys: https://ismalicious.com/app/account), or call bootstrap_key with an email address to mint a free one.",
+            hint: remote
+              ? REMOTE_KEY_HINT
+              : "Set ISMALICIOUS_API_KEY and ISMALICIOUS_API_SECRET in the MCP client config (keys: https://ismalicious.com/app/account), or call bootstrap_key with an email address to mint a free one.",
           },
           true,
         ),
       );
     }
-    if (tool.bootstrapOnly && keyConfigured) {
+    if (tool.bootstrapOnly && (keyConfigured || remote)) {
       return result(
         id,
         toolText(
           {
             error: "invalid_params",
-            message:
-              "A key is already configured; bootstrap_key is only for the no-key start.",
+            message: remote
+              ? "bootstrap_key is not offered on the remote server; get a free key at https://ismalicious.com/app/account."
+              : "A key is already configured; bootstrap_key is only for the no-key start.",
           },
           true,
         ),
@@ -439,6 +502,7 @@ export function createServer(config: ServerConfig): Server {
       },
       signal,
       keyConfigured: apiKeyHeader !== null,
+      remote,
       setApiKey,
       now,
       timeoutMs,
@@ -449,7 +513,11 @@ export function createServer(config: ServerConfig): Server {
     } catch (e) {
       outcome = fail({
         error: "upstream_error",
-        message: e instanceof Error ? e.message : String(e),
+        message: remote
+          ? "The tool failed unexpectedly."
+          : e instanceof Error
+            ? e.message
+            : String(e),
       });
     }
     if (outcome.ok) {
@@ -587,7 +655,12 @@ export function createServer(config: ServerConfig): Server {
     } catch (e) {
       scans = {
         error: "unavailable",
-        message: e instanceof Error ? e.message : String(e),
+        // Remote: a socket error names an internal host and port.
+        message: remote
+          ? "The isMalicious API could not be reached."
+          : e instanceof Error
+            ? e.message
+            : String(e),
       };
     }
     const body = {
@@ -601,7 +674,9 @@ export function createServer(config: ServerConfig): Server {
             observedAt: lastQuota.observedAt,
           }
         : null,
-      note: "requests reflects the headers of the last billed call in this session; there is no dedicated endpoint. scans comes from GET /gate/quota.",
+      note: remote
+        ? "scans comes from GET /gate/quota. requests is always null on the remote server: each HTTP request is its own session, so no earlier call's quota headers are kept."
+        : "requests reflects the headers of the last billed call in this session; there is no dedicated endpoint. scans comes from GET /gate/quota.",
     };
     return result(id, {
       contents: [
@@ -630,10 +705,17 @@ export function createServer(config: ServerConfig): Server {
           prewarmOnce();
           return result(id, {
             protocolVersion,
-            capabilities: { tools: { listChanged: true }, resources: {} },
+            capabilities: {
+              // Remote: one request per call, so nothing could announce a change.
+              tools: { listChanged: !remote },
+              resources: {},
+            },
             serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-            instructions:
-              apiKeyHeader === null
+            instructions: remote
+              ? apiKeyHeader === null
+                ? `${REMOTE_INSTRUCTIONS}\nNo API key was sent: tools can be listed, not called. ${REMOTE_KEY_HINT}`
+                : REMOTE_INSTRUCTIONS
+              : apiKeyHeader === null
                 ? `${INSTRUCTIONS}\nNo API key is configured: only bootstrap_key is available until one is set or minted.`
                 : INSTRUCTIONS,
           });

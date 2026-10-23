@@ -11,7 +11,7 @@ export const getCve: ToolDefinition = {
   name: "get_cve",
   title: "Look up a CVE",
   description:
-    "One CVE by id: description, CVSS, EPSS probability, CISA KEV status and due date, exploitation evidence (SSVC, weaponized, zero-day, Exploit-DB, Nuclei), publication dates and references. This is the only CVE lookup path; do not guess other routes. Costs one request of the monthly quota.",
+    "One CVE by id: description, severity, CVSS score and vector, EPSS exploitation probability, CISA KEV status (date added, due date, required action, known ransomware use), exploitation evidence where recorded (CISA SSVC none/poc/active, Exploit-DB ids, Nuclei template, Microsoft's exploited flag), affected packages with introduced and fixed versions (OSV.dev, first 8), vendor advisories (CSAF, first 4), publication dates and references (NVD, KEV, EPSS, CERT-FR, GitHub advisories, Exploit-DB). No recorded exploitation evidence does not mean the CVE is not exploited. This is the only CVE lookup path; do not guess other routes. Costs one request of the monthly quota.",
   inputSchema: {
     type: "object",
     properties: {

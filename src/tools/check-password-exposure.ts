@@ -80,6 +80,9 @@ export const checkPasswordExposure: ToolDefinition = {
   },
   annotations: READ_ONLY_TOOL,
   requiresKey: true,
+  // Over HTTP the password would reach our server whole, and the
+  // k-anonymity promise in the description would be false.
+  localOnly: true,
   timeoutMs: 10_000,
   // No `cacheTtlSec`: the cache key would hold the password itself.
   async call(args, ctx) {

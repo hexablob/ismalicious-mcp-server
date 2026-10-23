@@ -7,6 +7,166 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-10-22
+
+### Fixed
+
+- `get_cve` no longer reports `exploitation.weaponized`, `zeroDay` or
+  `exploitCount`, and its description no longer promises them. Their source,
+  ZeroDayClock, was retired on 2026-09-16; the API still sends the columns,
+  and the two booleans default to `false`, so every CVE catalogued since then
+  came back "not weaponized, not a zero-day" whatever its exploitation.
+  Exploitation evidence is now what is still collected: CISA SSVC
+  (`none`/`poc`/`active`), Exploit-DB ids, a Nuclei template and Microsoft's
+  exploited flag, with KEV and EPSS beside it. The description says that no
+  recorded evidence is not proof a CVE is unexploited.
+
+### Added
+
+- `get_cve` returns `affectedPackages` (OSV.dev: ecosystem, package,
+  `introduced`, `fixed`; first 8) and `vendorAdvisories` (CSAF: publisher,
+  id, title, url; first 4), which `GET /cve?id=` has sent since the OSV and
+  CSAF ingestion. `affectedPackagesTotal` / `vendorAdvisoriesTotal` say how
+  many the API sent when the list was cut. The answer stays under 4 KB.
+- `recent_cves` points to `get_cve` for EPSS, KEV, exploitation evidence,
+  affected packages and advisories.
+
+## [0.7.0] - 2026-10-17
+
+### Added
+
+- A remote transport: MCP Streamable HTTP (2025-03-26 and 2025-06-18),
+  served at `https://api.ismalicious.com/mcp` and exported as
+  `handleStreamableHttp(request, options)` from
+  `@ismalicious/mcp-server/streamable-http`, on web-standard `Request` and
+  `Response`. Stateless: one JSON-RPC message (or a batch of up to 10, run
+  in order, at most one `tools/call`) per POST, one `application/json`
+  answer, 202 for notifications, 405 for GET and DELETE, no session id. A
+  message without a string or number id is never run unless it is a
+  `notifications/*`: a `tools/call` without an id would be a billed call
+  nobody may answer. Anonymous bodies stop at 64 KiB, and a sent key is
+  checked before the body is read.
+- The key arrives with each request: `Authorization: Bearer
+<apiKey>:<apiSecret>`, its base64, `Basic`, or `X-API-KEY`, read in Rust's
+  order. Both spellings of one key normalise to the same value. Without a
+  key, `initialize`, `tools/list` and `ping` answer (directory crawlers) and
+  a tool call gets 401. A key that is sent is checked with
+  `GET /gate/quota`, which bills nothing, under its own User-Agent
+  (`ismalicious-mcp-keycheck/`, not counted as a tool call); a refused key
+  gets 401 with a plain `{error, message}` body, which MCP clients report
+  as an authentication failure, and an accepted one is not checked again
+  for 5 minutes. An outage there does not fail the request.
+- Remote deadlines: `check_indicators` stops at 50 s, under the edge's read
+  timeout; the timeout hint no longer invites a retry without saying it is
+  billed.
+- Remote mode in `createServer` (`remote: true`): tools marked `localOnly`
+  are neither listed nor run (`check_password_exposure`, whose input must
+  not leave the caller's machine), the instructions drop their line,
+  `tools.listChanged` is `false`, and an exception's text (a socket error
+  naming an internal host) is replaced by a generic message.
+- `shared` in `createServer`: a result cache and in-flight calls used by
+  several instances. The remote transport builds one instance per request
+  and shares one state per process, so a repeat within a tool's cache
+  lifetime is free remotely as it is locally. Entries are keyed on who asks.
+- `extraHeaders` and `userAgent` in the HTTP client: the remote transport
+  forwards the caller's address headers and sends
+  `ismalicious-mcp/<version> (streamable-http)`, which Rust still counts as
+  MCP. The client's own headers (`X-API-KEY`, `User-Agent`, the tool name)
+  cannot be replaced through `extraHeaders`.
+- `server.json` declares the remote under `remotes`.
+
+### Changed
+
+- On a remote server, the 401 hint names the `Authorization` header instead
+  of the environment variables, and timeout and network hints no longer
+  point at local settings.
+
+## [0.6.1] - 2026-10-04
+
+### Added
+
+- The `rate_limited` envelope carries `upgrade`, the offer of the 429 body:
+  `primary`, `url`, `options` (the plans a Free account's quota refusal
+  offers, each with `plan`, `name`, `requests_per_month`, `price_monthly_eur`
+  and a checkout `url`), `promo_code`, `upgrade_required` and
+  `billing_issue`. Additive.
+
+### Fixed
+
+- The hint of a monthly or scan quota refusal follows the API's offer instead
+  of sending every caller to /pricing: the plans on offer with their links for
+  a Free key (Basic, which /pricing does not show, included), the Enterprise
+  quote form for Pro and Enterprise, the account page for a Basic key, and
+  "settle the payment" for a paid subscription on hold. /pricing remains the
+  fallback when the body offers nothing.
+- The keyless monthly cap per IP (`X-RateLimit-Reason: monthly`) reads as a
+  `monthly` quota until the 1st, not as a burst whose `retry_after` was a
+  27-day wait.
+- `bootstrap_key` reads a 429 as "one key per address per day" only when the
+  body is the issuance limiter's own refusal. Any other 429 keeps the generic
+  `rate_limited` envelope instead of telling the agent to use a key that was
+  never issued.
+
+### Changed
+
+- `search_indicators` says what it costs on the default base: one request of
+  the monthly quota, as on the API host. `https://ismalicious.com/api/search`
+  used to meter nothing but the burst, so a Free key searched without limit
+  there and was charged on `api.ismalicious.com`; the web route now counts it
+  (2026-10-04). No behaviour change in the server itself.
+
+## [0.6.0] - 2026-10-01
+
+One new tool: `scan_email` reads a whole email message, not one address, for
+phishing and malware. It calls `POST /mail/scan`, so this release is published
+after the API that serves it (PUBLISHING.md); against an API without the route
+the tool answers `not_found`, and nothing else changes.
+
+### Added
+
+- `scan_email`: send the raw message (`eml`, up to 10 MiB, preferred: its
+  attachments are read for structure, never run) or the fields you already
+  parsed (`message`: `headers`, `from`, `replyTo`, `returnPath`, `subject`,
+  `text`, `html`, `attachments` with names, types and any of `sha256` /
+  `sha1` / `md5`), plus what you know about your own receiving system:
+  `authservId`,
+  `trustAuthenticationResults`, `trustedHops`, `connectingIp`. Exactly one of
+  `eml` and `message`; anything else is refused before a request.
+- The answer is the API's own verdict, projected under 4 KB: `verdict`
+  (`malicious` / `suspicious` / `clean` / `inconclusive`),
+  `recommendedAction` (`quarantine` / `review` / `warn` / `deliver`),
+  `riskScore`, a `headline` to relay, the six strongest `reasons`, the
+  `sender`, `authentication`, `connectingIp`, the links and attachments that
+  carry a signal (`links.flagged`, `attachments.flagged`), addresses and
+  numbers in the body the dataset flags (`contacts`), prompt-injection findings
+  aimed at an AI reading the mail (`injection`, hidden text included) and
+  `coverage.skipped`, what the scan could not check and why. Hosts are written
+  defanged (`evil[.]example`).
+- Beyond hashes and names, the answer carries what the scan read in the message
+  itself: brand look-alikes in the sender, `Reply-To`, links and display name
+  (`sender.brand_lookalike`, `link.brand_lookalike`,
+  `headers.display_name_brand`: the brand and its real site are named);
+  whether the sender's domain can be forged (`sender.spoofable`, from its DMARC
+  policy); domains registered in the last 45 days that looked like an
+  impersonation; and, from a raw message, the structure of attachments
+  (`attachments.flagged[].detectedType` and flags such as `disguised_program`,
+  `macro_project`, `remote_template`, `archive_risky`, `pdf_launch`,
+  `html_smuggling`), the addresses found inside them and inside an attached
+  message, read as a message of its own (`links.flagged[].origin` and `from`).
+- What the verdict means: `malicious` needs a listing in the dataset (the shape
+  of a message alone asks for a `review` at most); `clean` is a positive claim
+  and needs your own system's DMARC pass (`authservId` or
+  `trustAuthenticationResults`) from a sender domain the dataset knows as
+  established, so a message with nothing against it and no such evidence is
+  `inconclusive`, which is not safe; `deliver` is no
+  objection from this scan, never a reason to release a message another engine
+  quarantined. A body the server cannot read is reported as unscanned and sent
+  to `review`, never delivered.
+- One scan of the scan meter per message, whatever its size, never a request of
+  the monthly quota. Never cached (every message is a meter event), 20 s
+  timeout (`ISMALICIOUS_TIMEOUT_SCAN_EMAIL_MS`), counted by Rust as
+  `mcp_tool_scan_email`.
+
 ## [0.5.0] - 2026-09-30
 
 Email addresses and phone numbers get a real verdict, and each call waits

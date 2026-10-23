@@ -60,6 +60,11 @@ export interface QuotaHeaders {
   monthly?: UsageWindow;
   daily?: UsageWindow;
   plan?: string;
+  /**
+   * `X-RateLimit-Reason` (`burst` | `monthly`): set on the keyless 429s, where
+   * the monthly cap per IP answers with the burst's headers.
+   */
+  reason?: string;
 }
 
 export interface HttpResponse {
@@ -146,6 +151,8 @@ export function parseQuotaHeaders(headers: Headers): QuotaHeaders {
 
   const plan = headers.get("x-ratelimit-plan");
   if (plan) out.plan = plan;
+  const reason = headers.get("x-ratelimit-reason");
+  if (reason) out.reason = reason;
   return out;
 }
 
@@ -258,11 +265,12 @@ export function resolveProxyMode(
 export function createKeepAliveAgents(
   idleTimeoutMs: number = IDLE_SOCKET_TIMEOUT_MS,
   proxyEnv?: ProxyEnv,
+  maxSockets = 16,
 ): KeepAliveAgents {
   const options = {
     keepAlive: true,
-    maxSockets: 16,
-    maxFreeSockets: 8,
+    maxSockets,
+    maxFreeSockets: Math.max(8, Math.floor(maxSockets / 2)),
     scheduling: "lifo" as const,
     timeout: idleTimeoutMs,
     ...(proxyEnv ? { proxyEnv } : {}),
@@ -574,6 +582,14 @@ export interface HttpClientConfig {
   apiKeyHeader: string | null;
   /** Name of the tool making the call; sent as `X-Ismalicious-Tool`. */
   tool?: string;
+  /**
+   * Sent on every call, under the client's own headers: an entry can never
+   * replace `X-API-KEY`, the User-Agent or the tool name. The remote transport
+   * uses it to pass the caller's address on to the API.
+   */
+  extraHeaders?: Readonly<Record<string, string>>;
+  /** Replaces `ismalicious-mcp/<version>`; must keep that token for Rust. */
+  userAgent?: string;
   defaultTimeoutMs?: number;
   /** Called with the quota headers of every response, for the quota resource. */
   onQuota?: (quota: QuotaHeaders) => void;
@@ -611,6 +627,34 @@ export interface ConfigurableHttpClient extends HttpClient {
   prewarm(): void;
 }
 
+/** Headers the client sets itself, which `extraHeaders` may not carry. */
+const OWN_HEADERS = new Set([
+  "accept",
+  "authorization",
+  "content-length",
+  "content-type",
+  "cookie",
+  "host",
+  "user-agent",
+  "x-api-key",
+  "x-ismalicious-tool",
+]);
+
+/**
+ * Dropped by name, case-insensitively. Spreading them under the client's own
+ * keys is not enough: `X-API-KEY` and `x-api-key` are two keys of a record,
+ * and a `Headers` built from it joins the two values instead of keeping one.
+ */
+function withoutOwnHeaders(
+  headers: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (!OWN_HEADERS.has(name.toLowerCase())) out[name] = value;
+  }
+  return out;
+}
+
 /**
  * The real client. One `AbortController` per request: the timeout aborts it
  * with reason `timeout`, the MCP client's cancellation aborts it with reason
@@ -629,11 +673,13 @@ export function defaultHttpClient(
         : createNodeTransport());
   const defaultTimeout = config.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   let apiKeyHeader = config.apiKeyHeader;
+  const extraHeaders = withoutOwnHeaders(config.extraHeaders);
 
   function headersFor(tool: string | undefined, hasBody: boolean) {
     const h: Record<string, string> = {
+      ...extraHeaders,
       Accept: "application/json",
-      "User-Agent": `ismalicious-mcp/${SERVER_VERSION}`,
+      "User-Agent": config.userAgent ?? `ismalicious-mcp/${SERVER_VERSION}`,
     };
     if (hasBody) h["Content-Type"] = "application/json";
     if (apiKeyHeader) h["X-API-KEY"] = apiKeyHeader;

@@ -26,11 +26,11 @@ export async function fetchJson(
   try {
     response = await run();
   } catch (e) {
-    return { ok: false, error: envelopeFromException(e) };
+    return { ok: false, error: envelopeFromException(e, ctx.remote) };
   }
   const envelope = envelopeFromResponse(
     response,
-    { keyConfigured: ctx.keyConfigured, ...errorCtx },
+    { keyConfigured: ctx.keyConfigured, remote: ctx.remote, ...errorCtx },
     ctx.now(),
   );
   if (envelope) return { ok: false, error: envelope };

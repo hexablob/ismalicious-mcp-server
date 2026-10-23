@@ -45,7 +45,7 @@ export const recentCves: ToolDefinition = {
   name: "recent_cves",
   title: "Latest published CVEs",
   description:
-    "Most recently published CVEs, newest first, optionally filtered by severity. At most 20 items, each with id, severity, CVSS, publication date and a one-line title. Follow up with get_cve for details. Costs one request of the monthly quota.",
+    "Most recently published CVEs, newest first, optionally filtered by severity. At most 20 items, each with id, severity, CVSS, publication date and a one-line title. Follow up with get_cve for EPSS, KEV, exploitation evidence, affected packages and advisories. Costs one request of the monthly quota.",
   inputSchema: {
     type: "object",
     properties: {

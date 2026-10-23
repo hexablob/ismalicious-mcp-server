@@ -393,11 +393,13 @@ describe("projectCheckIndicator: what an agent cites", () => {
     const p = projectCheckIndicator("cold.example", domainFastPending);
     expect(p.meta).toMatchObject({
       enrichment: "fast",
-      pending: ["dns", "whois", "geo", "certificates", "otx"],
+      // `.example` is not a public suffix: crt.sh is never asked about it,
+      // so its certificates are never promised as pending.
+      pending: ["dns", "whois", "geo", "otx"],
     });
     expect(p.verdict).toBe("suspicious");
     expect(p.headline).toBe(
-      "cold.example is flagged suspicious by 1 source; risk 24/100. Not cached yet: dns, whois, geo, certificates, otx; one re-check after a few seconds may complete them. If they are still pending then, this answer stands: do not re-check again.",
+      "cold.example is flagged suspicious by 1 source; risk 24/100. Not cached yet: dns, whois, geo, otx; one re-check after a few seconds may complete them. If they are still pending then, this answer stands: do not re-check again.",
     );
     expect(
       projectCheckIndicator("1.2.3.4", ipFixture).meta?.pending,
