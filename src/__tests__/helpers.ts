@@ -21,6 +21,7 @@ export function stubHttp(overrides: Partial<HttpClient> = {}): HttpClient {
   return {
     post: vi.fn(async () => response(200, { verdict: "allow" })),
     get: vi.fn(async () => response(200, { verdict: "allow" })),
+    patch: vi.fn(async () => response(200, { verdict: "allow" })),
     ...overrides,
   };
 }

@@ -7,9 +7,16 @@
  * reported under `infrastructure` — what the entity is known as, never a
  * verdict — so a Microsoft 365 range or a Tor exit is not sent to review.
  *
- * The verdict ladder is the one `verdict_from_doc` applies in
- * `apps/rust-api/src/api/gate.rs`, so `check_url` and `check_indicator` never
- * disagree on the same indicator. `headline` and `recommendedAction` are the
+ * The verdict ladder starts from the one `verdict_from_doc` applies in
+ * `apps/rust-api/src/api/gate.rs`: what the gate calls malicious or
+ * suspicious, this tool calls so too. It goes one rung further: an
+ * indicator a threat source cites with zeroed reputation counts reads
+ * `suspicious` here (`malicious` at the high and critical levels) where the
+ * gate, and so `check_url`, says `clean`. Where the gate says `clean` for an
+ * indicator no threat source cites, this tool says `not_listed` and advises
+ * `unverified`, never `allow`: the site writes « Not listed » there, and not being listed is not
+ * evidence of safety (owner decision D-03, 2026-11-20, from 0.10.0).
+ * `headline` and `recommendedAction` are the
  * `{summary, confidence, recommendedAction}` shape of `apps/web/lib/analyze-llm.ts`
  * without the LLM: deterministic, and relayable into Slack as-is.
  */
@@ -31,8 +38,14 @@ import {
 
 export type IndicatorType =
   "ip" | "domain" | "url" | "hash" | "email" | "phone";
-export type Verdict = "malicious" | "suspicious" | "clean" | "unknown";
-export type RecommendedAction = "block" | "review" | "allow" | "unverified";
+/**
+ * `not_listed`: a document exists and no threat source lists the indicator
+ * (the site's « Not listed »). `unknown`: no document, or a hash no source
+ * has seen. Neither is a safety verdict, and both advise `unverified`.
+ * `clean` and `allow` were answered for `not_listed` until 0.9.0.
+ */
+export type Verdict = "malicious" | "suspicious" | "not_listed" | "unknown";
+export type RecommendedAction = "block" | "review" | "unverified";
 
 /**
  * What the entity IS according to its non-threat listings (cloud range, Tor
@@ -43,6 +56,20 @@ export interface InfrastructureAttribution {
   attributes: string[];
   sources: Array<{ name: string; category?: string; threatClass: string }>;
   truncated?: boolean;
+}
+
+/**
+ * What the listings attribute the indicator to (API `attribution`,
+ * 2026-12-06): the C2 framework an address serves, the actor a sample is
+ * filed under, the group a ransom-note address belongs to, by name. The
+ * publishers' attribution, never a verdict: it changes neither `verdict` nor
+ * `recommendedAction`. `dualUse`: only policy listings name the framework
+ * (a tunnel or reverse proxy both sides run). Absent when nothing is named.
+ */
+export interface IndicatorAttributionProjection {
+  c2Frameworks?: Array<{ name: string; dualUse?: true; verifiedAt?: string }>;
+  threatActors?: Array<{ name: string; basis?: string }>;
+  ransomwareGroups?: string[];
 }
 
 /**
@@ -103,6 +130,7 @@ export interface CheckIndicatorProjection {
     truncated?: boolean;
   };
   infrastructure?: InfrastructureAttribution;
+  attribution?: IndicatorAttributionProjection;
   /**
    * Hash queries: the digest is the SHA-1 (40 hex) or NTLM (32 hex) of a
    * breached password. Beside the file verdict, never part of it.
@@ -194,17 +222,20 @@ function isUnseenHash(raw: Rec): boolean {
 }
 
 /**
- * The ladder of `gate.rs::verdict_from_doc`, so this tool and `check_url`
- * agree whenever the document carries reputation counts. Documents without a
- * `reputation` object (older stored documents, partner samples) get a
- * fallback the gate does not have: an indicator cited by at least one threat
- * source is never called clean — the risk level decides between malicious
- * and suspicious. Non-threat listings alone (an Office 365 range, a Tor exit
- * list) are clean here, as they are for the gate.
+ * The ladder of `gate.rs::verdict_from_doc`, so what `check_url` calls
+ * malicious or suspicious this tool calls so too whenever the document
+ * carries reputation counts. Below those rungs the gate says `clean`; this tool says
+ * `not_listed`, and only when no threat source lists the indicator. One that
+ * a threat source cites is never called not listed, with or without
+ * reputation counts (older stored documents and partner samples carry none,
+ * domains and IPs since VirusTotal left): the risk level decides between
+ * malicious and suspicious, a fallback the gate does not have. Non-threat
+ * listings alone (an Office 365 range, a Tor exit list) are not listed here,
+ * as they are clean for the gate.
  *
  * A hash no source has seen comes back as a full document with zeroed
  * counters and `lookupStatus: "unknown"`; the ladder alone would call it
- * clean and allow it. It is unknown.
+ * not listed. It is unknown: nothing was there to list it or not.
  *
  * A hash NSRL knows and a threat source also lists is never `malicious`:
  * NSRL says which software a file belongs to, not that it is safe, so the two
@@ -233,9 +264,8 @@ function ladderVerdict(raw: Rec): Verdict {
     const repSuspicious = num(reputation.suspicious) ?? 0;
     if (repMalicious > 0 || repSuspicious >= 5) return "malicious";
     if (repSuspicious > 0) return "suspicious";
-    return "clean";
   }
-  if (threatSources.length === 0) return "clean";
+  if (threatSources.length === 0) return "not_listed";
   const level = (str(rec(raw.riskScore)?.level) ?? "").toLowerCase();
   return level === "critical" || level === "high" ? "malicious" : "suspicious";
 }
@@ -243,7 +273,7 @@ function ladderVerdict(raw: Rec): Verdict {
 const ACTION: Record<Verdict, RecommendedAction> = {
   malicious: "block",
   suspicious: "review",
-  clean: "allow",
+  not_listed: "unverified",
   unknown: "unverified",
 };
 
@@ -340,6 +370,14 @@ const ATTRIBUTE_BY_CATEGORY: Record<string, string> = {
   unroutable: "bogon",
   saas: "saas",
   allowlist: "allowlist",
+  // 2026-12-06: a driver an attacker can load to reach the kernel, and
+  // software operators and attackers both run.
+  "vulnerable-driver": "vulnerable-driver",
+  byovd: "vulnerable-driver",
+  "dual-use": "dual-use-tool",
+  tunnel: "dual-use-tool",
+  "remote-access-tool": "dual-use-tool",
+  rmm: "dual-use-tool",
 };
 
 export function projectInfrastructure(
@@ -367,6 +405,46 @@ export function projectInfrastructure(
     sources: nonThreats.slice(0, maxSources),
     ...(nonThreats.length > maxSources ? { truncated: true } : {}),
   };
+}
+
+/** Most names of one kind the projection keeps. */
+const ATTRIBUTION_NAMES_MAX = 5;
+
+/**
+ * `attribution` reduced to names (the API's `IndicatorAttribution`): at most
+ * five per kind, `dualUse` and `basis` kept, `attackId` and the ransomware
+ * group's page slug dropped. `undefined` when the API sent none.
+ */
+export function projectIndicatorAttribution(
+  raw: Rec,
+): IndicatorAttributionProjection | undefined {
+  const served = rec(raw.attribution);
+  if (!served) return undefined;
+  const named = (items: unknown) =>
+    arr(items)
+      .filter(isRec)
+      .map((item) => ({ item, name: clip(str(item.name)?.trim(), 80) }))
+      .filter((entry): entry is { item: Rec; name: string } => !!entry.name)
+      .slice(0, ATTRIBUTION_NAMES_MAX);
+  const c2Frameworks = named(served.c2Frameworks).map(({ item, name }) =>
+    compact({
+      name,
+      dualUse: bool(item.dualUse) === true ? (true as const) : undefined,
+      verifiedAt: str(item.verifiedAt),
+    }),
+  ) as NonNullable<IndicatorAttributionProjection["c2Frameworks"]>;
+  const threatActors = named(served.threatActors).map(({ item, name }) =>
+    compact({ name, basis: str(item.basis) }),
+  ) as NonNullable<IndicatorAttributionProjection["threatActors"]>;
+  const ransomwareGroups = named(served.ransomwareGroups).map(
+    ({ name }) => name,
+  );
+  const out: IndicatorAttributionProjection = {
+    ...(c2Frameworks.length ? { c2Frameworks } : {}),
+    ...(threatActors.length ? { threatActors } : {}),
+    ...(ransomwareGroups.length ? { ransomwareGroups } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
 }
 
 function projectTimeline(raw: Rec) {
@@ -616,15 +694,18 @@ export function buildHeadline(
         return `${indicator} is known software (NSRL), yet ${parts.hits} ${plural} ${lists} it; review before blocking${risk}${seen}${infra}${delisted}.`;
       }
       return `${indicator} is flagged suspicious by ${parts.hits} ${plural}${risk}${seen}${infra}${delisted}.`;
-    case "clean":
+    case "not_listed":
+      // NSRL says what the file is, not that it is harmless (the hash page's
+      // `knownGoodBody`); absence of a listing is not evidence of safety
+      // (`Report.shell.noListingsNotice`).
       if (parts.knownGood)
-        return `${indicator} is a known-good file (NSRL); no source lists it${risk}.`;
+        return `${indicator} is known software (NSRL), which says what the file is, not that it is harmless; no threat source lists it${risk}.`;
       return infra
-        ? `${indicator} is not listed by any threat source${infra}${risk}.`
-        : `${indicator} is not listed by any of our sources${risk}.`;
+        ? `${indicator} is not listed by any threat source${infra}${risk}; not being listed is not evidence of safety.`
+        : `${indicator} is not listed by any of our sources${risk}; not being listed is not evidence of safety.`;
     default:
       return parts.unseen
-        ? `${indicator} is unknown to our sources: no evidence either way, which is not a clean verdict.`
+        ? `${indicator} is unknown to our sources: no evidence either way, which is not a safety verdict.`
         : `No reputation data for ${indicator}.`;
   }
 }
@@ -672,6 +753,7 @@ export function projectCheckIndicator(
   const verdict = verdictFromCheck(raw);
   const { threats, threatTotal, nonThreats } = projectSources(raw);
   const infrastructure = projectInfrastructure(raw, nonThreats, maxSources);
+  const attribution = projectIndicatorAttribution(raw);
   const riskScore = rec(raw.riskScore);
   const confidence = rec(raw.confidence);
   const classification = rec(raw.classification);
@@ -791,6 +873,7 @@ export function projectCheckIndicator(
       ...(threats.length > maxSources ? { truncated: true } : {}),
     },
     ...(infrastructure ? { infrastructure } : {}),
+    ...(attribution ? { attribution } : {}),
     ...(pwnedPassword ? { pwnedPassword } : {}),
     ...(Object.keys(timeline).length ? { timeline } : {}),
     ...(Object.keys(network).length ? { network } : {}),

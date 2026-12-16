@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_API_BASE,
+  DEFAULT_RUST_BASE,
   DEFAULT_WEB_BASE,
   resolveBases,
   resolveCache,
@@ -17,8 +18,23 @@ describe("resolveBases", () => {
     expect(resolveBases({})).toEqual({
       apiBase: DEFAULT_API_BASE,
       webBase: DEFAULT_WEB_BASE,
+      rustBase: DEFAULT_RUST_BASE,
     });
     expect(DEFAULT_API_BASE).toBe("https://ismalicious.com/api");
+    expect(DEFAULT_RUST_BASE).toBe("https://api.ismalicious.com");
+  });
+
+  // Next's /api/alerts answers 401 to a key: on the default base the inbox
+  // tools go to the Rust host, which takes it.
+  it("sends the inbox tools to the Rust host from the default base", () => {
+    for (const base of [
+      "https://ismalicious.com/api",
+      "https://ismalicious.com/api/",
+    ]) {
+      expect(resolveBases({ ISMALICIOUS_API_BASE: base }).rustBase).toBe(
+        "https://api.ismalicious.com",
+      );
+    }
   });
 
   it("keeps bootstrap_key on the web API when the keyed base is the Rust host", () => {
@@ -27,6 +43,7 @@ describe("resolveBases", () => {
     ).toEqual({
       apiBase: "https://api.ismalicious.com",
       webBase: "https://ismalicious.com/api",
+      rustBase: "https://api.ismalicious.com",
     });
   });
 
@@ -36,6 +53,7 @@ describe("resolveBases", () => {
     ).toEqual({
       apiBase: "http://127.0.0.1:4000/api",
       webBase: "http://127.0.0.1:4000/api",
+      rustBase: "http://127.0.0.1:4000/api",
     });
   });
 

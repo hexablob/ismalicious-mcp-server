@@ -137,10 +137,24 @@ describe("refang", () => {
       `a <${"@".repeat(MAX_INDICATOR_CHARS - 4)}`,
       `<${"a".repeat(1_000)}@${"b".repeat(MAX_INDICATOR_CHARS - 1_003)}`,
     ];
-    for (const item of hostile) {
+    // A wall-clock bound alone fails on a loaded machine (166 and 392 ms
+    // against 150 at a load average of 120), so each hostile batch is timed
+    // against a benign display-name batch of the same length typed in the
+    // same conditions. Reintroducing the quadratic pattern took 1,544 ms against
+    // a 32 ms baseline; the linear scan runs at or under the baseline.
+    const benign = `Billing <${"a".repeat(MAX_INDICATOR_CHARS - 22)}@example.com>`;
+    const timed = (item: string) => {
       const started = performance.now();
       for (let i = 0; i < 100; i += 1) classifyIndicator(item);
-      expect(performance.now() - started, item.slice(0, 12)).toBeLessThan(150);
+      return performance.now() - started;
+    };
+    timed(benign);
+    for (const item of hostile) {
+      const baseline = timed(benign);
+      const elapsed = timed(item);
+      expect(elapsed, item.slice(0, 12)).toBeLessThan(
+        Math.max(50, baseline * 10),
+      );
     }
   });
 

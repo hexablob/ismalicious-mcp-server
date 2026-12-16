@@ -86,6 +86,62 @@ describe("initialize", () => {
     }
   });
 
+  it("advertises not_listed / unverified for check_indicator, never clean / allow", async () => {
+    // Owner decision D-03 (2026-11-20): an agent reads these lists before it
+    // writes its policy; a value it can never receive must not be in them.
+    const init = await make().handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+    });
+    const list = await make().handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
+    const single =
+      (
+        list?.result as { tools: Array<{ name: string; description: string }> }
+      ).tools.find((t) => t.name === "check_indicator")?.description ?? "";
+    expect(single).toContain("malicious, suspicious, not_listed or unknown");
+    expect(single).toContain("block, review or unverified");
+    expect(single).not.toMatch(/\bclean\b/);
+    expect(single).not.toMatch(/review,? (?:or )?allow|allow or unverified/);
+    const line =
+      (init?.result as { instructions: string }).instructions
+        .split("\n")
+        .find((l) => l.startsWith("Use check_indicator")) ?? "";
+    expect(line).toContain("(block/review/unverified)");
+    expect(line).toContain("not_listed");
+    expect(line).not.toMatch(/\bclean\b|review\/allow/);
+  });
+
+  it("names, without a key, exactly the tools it lists", async () => {
+    const server = make(stubHttp(), { apiKeyHeader: null });
+    const init = await server.handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: PROTOCOL_VERSION },
+    });
+    const list = await server.handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
+    const names = (
+      list?.result as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["bootstrap_key", "exploited_cves"]),
+    );
+    const line = (init?.result as { instructions: string }).instructions
+      .split("\n")
+      .find((l) => l.startsWith("No API key is configured"));
+    for (const name of names) expect(line).toContain(name);
+    expect(line).not.toMatch(/only bootstrap_key is/);
+  });
+
   it("echoes a supported older protocol version and falls back otherwise", async () => {
     const older = await make().handle({
       jsonrpc: "2.0",
@@ -154,6 +210,10 @@ describe("tools/list", () => {
       "watch_domain",
       "watch_dependencies",
       "ack_finding",
+      "list_alerts",
+      "ack_alert",
+      "detection_rules",
+      "check_package",
     ]);
   });
 
@@ -244,7 +304,7 @@ describe("tools/list", () => {
       {
         name: "watch_dependencies",
         title: "Watch a project's dependencies for vulnerabilities",
-        annotations: watch,
+        annotations: { ...watch, idempotentHint: false },
       },
       {
         name: "ack_finding",
@@ -255,6 +315,36 @@ describe("tools/list", () => {
           idempotentHint: true,
           openWorldHint: false,
         },
+      },
+      // The caller's own inbox: closed world, a read then a reversible write.
+      {
+        name: "list_alerts",
+        title: "List alerts",
+        annotations: {
+          readOnlyHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      {
+        name: "ack_alert",
+        title: "Acknowledge an alert",
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      {
+        name: "detection_rules",
+        title: "YARA and Sigma detection rules",
+        annotations: readOnly,
+      },
+      {
+        name: "check_package",
+        title: "Check a package or a lockfile's dependencies",
+        annotations: readOnly,
       },
       // Keyless, so listed in bootstrap mode too.
       {
@@ -770,6 +860,135 @@ describe("get_cve / recent_cves", () => {
     }
     // Not a field of GET /cve: never claimed.
     expect(getCve).not.toMatch(/malware famil/i);
+  });
+
+  it("resolves an external id that names one CVE to its record, in one request", async () => {
+    const http = stubHttp({
+      get: vi.fn(async () =>
+        response(200, {
+          id: "CVE-2021-44228",
+          description: "Log4Shell",
+          severity: "CRITICAL",
+          externalIds: [
+            { scheme: "GHSA", id: "GHSA-jfh8-c2jp-5v3q", relation: "alias" },
+          ],
+          resolvedFrom: {
+            id: "GHSA-JFH8-C2JP-5V3Q",
+            scheme: "GHSA",
+            externalId: "GHSA-jfh8-c2jp-5v3q",
+            relation: "alias",
+          },
+        }),
+      ),
+    });
+    const res = await make(http).handle(
+      call("get_cve", { id: "ghsa-jfh8-c2jp-5v3q" }),
+    );
+    expect(http.get).toHaveBeenCalledTimes(1);
+    expect(http.get).toHaveBeenCalledWith(
+      "/cve?id=GHSA-JFH8-C2JP-5V3Q",
+      expect.objectContaining({ timeoutMs: 10_000 }),
+    );
+    const body = parsed<{
+      id: string;
+      resolvedFrom: { scheme: string; relation: string };
+      identifiers: { alias: string[] };
+    }>(res);
+    expect(body.id).toBe("CVE-2021-44228");
+    expect(body.resolvedFrom).toMatchObject({
+      scheme: "GHSA",
+      relation: "alias",
+    });
+    expect(body.identifiers.alias).toEqual(["GHSA-jfh8-c2jp-5v3q"]);
+  });
+
+  it("lists the candidate CVEs of an external id that names several", async () => {
+    const matches = Array.from({ length: 12 }, (_, i) => ({
+      cveId: `CVE-2024-${45490 + i}`,
+      scheme: "USN",
+      externalId: "USN-7000-1",
+      relation: "bundle",
+    }));
+    const http = stubHttp({
+      get: vi.fn(async () =>
+        response(300, {
+          error: "Multiple CVEs",
+          id: "USN-7000-1",
+          scheme: "USN",
+          count: 12,
+          matches,
+        }),
+      ),
+    });
+    const res = await make(http).handle(call("get_cve", { id: "USN-7000-1" }));
+    expect(isError(res)).toBe(false);
+    const body = parsed<{
+      count: number;
+      candidates: { cveId: string; relation: string; url: string }[];
+      truncated: boolean;
+      resolvedFrom: { scheme: string };
+    }>(res);
+    expect(body.count).toBe(12);
+    expect(body.candidates).toHaveLength(10);
+    expect(body.candidates[0]).toEqual({
+      cveId: "CVE-2024-45490",
+      relation: "bundle",
+      url: "https://ismalicious.com/cve/CVE-2024-45490",
+    });
+    expect(body.truncated).toBe(true);
+    expect(body.resolvedFrom.scheme).toBe("USN");
+  });
+
+  it("maps an external id the catalogue does not know to not_found", async () => {
+    const http = stubHttp({
+      get: vi.fn(async () =>
+        response(404, {
+          error: "CVE Not Found",
+          message: "No CVE in the catalogue is known under GHSA-0000-0000-0000",
+        }),
+      ),
+    });
+    const res = await make(http).handle(
+      call("get_cve", { id: "GHSA-0000-0000-0000" }),
+    );
+    expect(isError(res)).toBe(true);
+    expect(parsed<{ error: string }>(res).error).toBe("not_found");
+  });
+
+  it("caches two GHSA ids as two answers", async () => {
+    const get = vi.fn(async (path: string) =>
+      response(200, {
+        id: path.includes("AAAA") ? "CVE-2026-0001" : "CVE-2026-0002",
+        description: "x",
+        severity: "HIGH",
+      }),
+    );
+    const server = make(stubHttp({ get }), {
+      cache: { maxEntries: 50, maxTtlSec: 3600 },
+    });
+    const first = parsed<{ id: string }>(
+      await server.handle(call("get_cve", { id: "GHSA-aaaa-bbbb-cccc" }, 1)),
+    );
+    const second = parsed<{ id: string }>(
+      await server.handle(call("get_cve", { id: "GHSA-dddd-eeee-ffff" }, 2)),
+    );
+    const again = parsed<{ id: string }>(
+      await server.handle(call("get_cve", { id: "ghsa-AAAA-bbbb-cccc" }, 3)),
+    );
+    expect(first.id).toBe("CVE-2026-0001");
+    expect(second.id).toBe("CVE-2026-0002");
+    expect(again.id).toBe("CVE-2026-0001");
+    // The third is the first again, from the cache.
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses free text before spending a request, external ids included", async () => {
+    const http = stubHttp();
+    for (const id of ["GHSA-1234", "GO", "go mod tidy", "UBUNTU-CVE-24"]) {
+      const res = await make(http).handle(call("get_cve", { id }));
+      expect(parsed(res).error).toBe("invalid_params");
+    }
+    expect(http.get).not.toHaveBeenCalled();
   });
 
   it("maps a 404 to not_found with the canonical-route hint", async () => {
@@ -1354,7 +1573,9 @@ describe("check_indicators", () => {
         r.lookupStatus,
       ]),
     ).toEqual([
-      ["cold.example", "domain", false, "review", undefined],
+      // A low risk listed once, with no scanner sample to compare: monitored,
+      // no longer sent to review as a provider disagreement (review D-11).
+      ["cold.example", "domain", false, "monitor", undefined],
       ["billing@invoices-portal.example", "email", false, "review", "found"],
       ["nobody@example.org", "email", false, "unverified", "unknown"],
       ["+1 415 555 2671", "phone", true, "block", "found"],
@@ -1718,6 +1939,64 @@ describe("check_indicators", () => {
     }
   });
 
+  it("relays the Data Trust allow as unverified, never allow", async () => {
+    // Rust's ladder ends on `allow` (`data_trust.rs::recommended_action`):
+    // where a not-listed indicator lands, and where the site writes no
+    // advised action (owner decision D-03, 2026-11-20).
+    const http = stubHttp({
+      post: vi.fn(async () =>
+        response(200, {
+          success: true,
+          total: 3,
+          processed: 3,
+          results: [
+            {
+              entity: "quiet.example",
+              type: "domain",
+              isMalicious: false,
+              sources: 0,
+              riskScore: 4,
+              riskLevel: "safe",
+              recommendedAction: "allow",
+            },
+            {
+              entity: "expired.example",
+              type: "domain",
+              isMalicious: false,
+              sources: 1,
+              riskScore: 12,
+              riskLevel: "safe",
+              recommendedAction: "allow",
+            },
+            {
+              entity: "watch.example",
+              type: "domain",
+              isMalicious: false,
+              sources: 1,
+              riskScore: 30,
+              riskLevel: "low",
+              recommendedAction: "monitor",
+            },
+          ],
+        }),
+      ),
+    });
+    const res = await make(http).handle(
+      call("check_indicators", {
+        indicators: ["quiet.example", "expired.example", "watch.example"],
+      }),
+    );
+    const body = parsed<{ results: Record<string, unknown>[] }>(res);
+    expect(
+      body.results.map((r) => [r.entity, r.recommendedAction, r.sources]),
+    ).toEqual([
+      ["quiet.example", "unverified", 0],
+      ["expired.example", "unverified", 1],
+      ["watch.example", "monitor", 1],
+    ]);
+    expect(text(res)).not.toMatch(/"allow"/);
+  });
+
   it("refuses a malformed country without a request", async () => {
     const http = stubHttp();
     const res = await make(http).handle(
@@ -1743,11 +2022,13 @@ describe("check_indicators", () => {
       "escalate",
       "review",
       "monitor",
-      "allow",
       "unverified",
     ]) {
       expect(bulk).toContain(action);
     }
+    // `allow` is never relayed (owner decision D-03, 2026-11-20).
+    expect(bulk).toContain("no row is ever allow");
+    expect(bulk).not.toMatch(/monitor, allow/);
     expect(bulk).toContain(
       "every unique indicator the API receives charges one request",
     );
@@ -1814,7 +2095,9 @@ describe("check_indicators", () => {
       }),
     );
     expect(isError(res)).toBe(true);
-    expect(parsed(res).error).toBe("bad_request");
+    const body = parsed<{ error: string; message: string }>(res);
+    expect(body.error).toBe("bad_request");
+    expect(body.message).toContain("allows up to 10 entities");
   });
 });
 
@@ -1953,7 +2236,7 @@ describe("bootstrap_key", () => {
       id: 2,
       method: "tools/list",
     });
-    expect((list?.result as { tools: unknown[] }).tools).toHaveLength(13);
+    expect((list?.result as { tools: unknown[] }).tools).toHaveLength(17);
   });
 
   it("explains the one-per-IP-per-day limit on 429", async () => {

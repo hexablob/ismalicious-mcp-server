@@ -1,7 +1,7 @@
 {
   "name": "@ismalicious/mcp-server",
-  "version": "0.8.0",
-  "description": "MCP server for isMalicious threat intelligence \u2014 reputation verdicts for IPs, domains, URLs, file hashes, email addresses, phone numbers and breached passwords, CVE lookups (CVSS, EPSS, KEV), the CVEs exploited in the wild, vulnerability monitoring of a website or a lockfile, the isinjected prompt-injection gate for AI agents and email-message scanning for phishing and malware",
+  "version": "0.11.0",
+  "description": "MCP server for isMalicious threat intelligence \u2014 reputation verdicts for IPs, domains, URLs, file hashes, email addresses, phone numbers and breached passwords, malicious packages and compromised releases, CVE lookups (CVSS, EPSS, KEV), the CVEs exploited in the wild, vulnerability monitoring of a website or a lockfile, YARA and Sigma rule search, the isinjected prompt-injection gate for AI agents and email-message scanning for phishing and malware",
   "mcpName": "com.ismalicious/mcp-server",
   "keywords": [
     "mcp",
@@ -22,7 +22,14 @@
     "ai-security",
     "agent-security",
     "ismalicious",
-    "isinjected"
+    "isinjected",
+    "yara",
+    "sigma",
+    "yara-rules",
+    "sigma-rules",
+    "detection-rules",
+    "supply-chain-security",
+    "malicious-packages"
   ],
   "homepage": "https://ismalicious.com/mcp",
   "bugs": {
@@ -59,7 +66,6 @@
     "prepublishOnly": "node scripts/check-version.mjs && npm run test && npm run build",
     "build": "tsup",
     "dev": "tsup --watch",
-    "lint": "eslint src/",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -71,7 +77,7 @@
     "@types/node": "^20",
     "tsup": "^8.0.0",
     "typescript": "^5.9.3",
-    "vitest": "^2.0.0"
+    "vitest": "^4.0.18"
   },
   "engines": {
     "node": ">=18"

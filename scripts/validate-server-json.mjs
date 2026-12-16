@@ -3,10 +3,11 @@
  * Validate server.json against the schema it declares in `$schema`.
  *
  * `ajv` and `ajv-formats` are not dependencies of this zero-dependency
- * package; the caller installs them somewhere and points AJV_PREFIX at it:
+ * package. They are devDependencies of the monorepo's private root
+ * package.json, so the lockfile pins them; point AJV_PREFIX at the directory
+ * whose node_modules holds them (mcp-publish.yml passes $GITHUB_WORKSPACE):
  *
- *   npm install --no-save --prefix /tmp/ajv ajv@8 ajv-formats@3
- *   AJV_PREFIX=/tmp/ajv node scripts/validate-server-json.mjs
+ *   AJV_PREFIX="$PWD/../.." node scripts/validate-server-json.mjs
  *
  * The registry's 2025-12-11 schema is draft-07 with `format` keywords, hence
  * ajv-formats and `strict: false` (the schema uses vocabulary Ajv's strict

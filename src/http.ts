@@ -88,7 +88,16 @@ export interface HttpClient {
     body: unknown,
     options?: RequestOptions,
   ): Promise<HttpResponse>;
+  /** A partial update with a JSON body (`ack_alert`); never retried. */
+  patch(
+    path: string,
+    body: unknown,
+    options?: RequestOptions,
+  ): Promise<HttpResponse>;
 }
+
+/** The methods the client sends. */
+export type HttpMethod = "GET" | "POST" | "PATCH";
 
 export class HttpTimeoutError extends Error {
   constructor(public readonly timeoutMs: number) {
@@ -161,7 +170,7 @@ export function parseQuotaHeaders(headers: Headers): QuotaHeaders {
 /** One request as the wire sees it; the client has already built the headers. */
 export interface TransportRequest {
   url: string;
-  method: "GET" | "POST";
+  method: HttpMethod;
   headers: Record<string, string>;
   body?: string;
   /** Aborted on timeout or cancellation; the client tells the two apart. */
@@ -464,8 +473,8 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
  * The next hop of a redirect, `null` when the response is final. Only a
  * same-host hop is followed (an http → https upgrade included): the request
  * carries the API key, and a redirect elsewhere would hand it to another
- * host or send it in clear. POST only follows 307/308, which keep the method
- * and the body.
+ * host or send it in clear. POST and PATCH only follow 307/308, which keep
+ * the method and the body.
  */
 function redirectTarget(
   request: TransportRequest,
@@ -475,7 +484,7 @@ function redirectTarget(
   const location = response.headers.get("location");
   if (!location) return null;
   if (
-    request.method === "POST" &&
+    request.method !== "GET" &&
     response.status !== 307 &&
     response.status !== 308
   ) {
@@ -501,7 +510,8 @@ function redirectTarget(
  * idempotent GET that hit a dead pooled socket, bounded same-host redirects.
  * Never retried: a timeout or a cancellation (the signal is aborted), an HTTP
  * status, a POST — a POST that reached the handler is billed, and a second
- * one would be billed again.
+ * one would be billed again — or a PATCH, which may already have changed
+ * what it targets.
  */
 export function createNodeTransport(
   options: NodeTransportOptions = {},
@@ -690,7 +700,7 @@ export function defaultHttpClient(
   async function run(
     tool: string | undefined,
     path: string,
-    init: { method: "GET" | "POST"; body?: unknown },
+    init: { method: HttpMethod; body?: unknown },
     options: RequestOptions = {},
   ): Promise<HttpResponse> {
     const controller = new AbortController();
@@ -763,6 +773,8 @@ export function defaultHttpClient(
     get: (path, options) => run(config.tool, path, { method: "GET" }, options),
     post: (path, body, options) =>
       run(config.tool, path, { method: "POST", body }, options),
+    patch: (path, body, options) =>
+      run(config.tool, path, { method: "PATCH", body }, options),
     setApiKeyHeader(value) {
       apiKeyHeader = value;
     },
@@ -771,6 +783,8 @@ export function defaultHttpClient(
         get: (path, options) => run(tool, path, { method: "GET" }, options),
         post: (path, body, options) =>
           run(tool, path, { method: "POST", body }, options),
+        patch: (path, body, options) =>
+          run(tool, path, { method: "PATCH", body }, options),
       };
     },
     prewarm,

@@ -7,8 +7,9 @@
       "entity": "cold.example",
       "type": "domain",
       "isMalicious": false,
-      "confidence": 53.0,
+      "confidence": 56.0,
       "sources": 1,
+      "threatSources": 1,
       "categories": [],
       "riskScore": 24,
       "riskLevel": "low",
@@ -16,7 +17,7 @@
         "verdict": "low",
         "score": 24,
         "confidence": {
-          "score": 53,
+          "score": 56,
           "level": "medium"
         },
         "observedAt": "2026-09-30T12:00:00+00:00",
@@ -24,17 +25,9 @@
           "Low risk. Primary concerns: infrastructure.",
           "Primary classification: malware",
           "1 source list this entity (weighted strength 0.80)",
-          "Provider disagreement requires analyst review",
-          "Confidence: medium (53/100)"
+          "Confidence: medium (56/100)"
         ],
-        "contradictorySignals": [
-          {
-            "type": "source_disagreement",
-            "severity": "low",
-            "title": "Feeds list entity; scanner sample incomplete",
-            "description": "1 blocklist feed match, but no reliable multi-engine sample (quota, outage, or cache-only). Prefer threat feeds and infrastructure context."
-          }
-        ],
+        "contradictorySignals": [],
         "sourceSummary": {
           "count": 1,
           "weightedStrength": 0.8,
@@ -43,18 +36,52 @@
         },
         "freshness": "unknown",
         "dataAgeHours": null,
-        "recommendedAction": "review",
-        "analystStatus": "new"
+        "recommendedAction": "monitor",
+        "analystStatus": "new",
+        "reasonCodes": [
+          {
+            "code": "risk_summary",
+            "params": {
+              "level": "low",
+              "threatListings": 1,
+              "malicious": false,
+              "concerns": [
+                "infrastructure"
+              ]
+            }
+          },
+          {
+            "code": "classification",
+            "params": {
+              "category": "malware"
+            }
+          },
+          {
+            "code": "threat_listings",
+            "params": {
+              "count": 1,
+              "weightedStrength": 0.8
+            }
+          },
+          {
+            "code": "confidence",
+            "params": {
+              "level": "medium",
+              "score": 56
+            }
+          }
+        ]
       },
       "analystStatus": "new",
       "observedAt": "2026-09-30T12:00:00+00:00",
-      "recommendedAction": "review"
+      "recommendedAction": "monitor"
     },
     {
       "entity": "billing@invoices-portal.example",
       "type": "email",
       "isMalicious": false,
       "sources": 1,
+      "threatSources": 1,
       "categories": [
         "spam",
         "scam",
@@ -93,6 +120,7 @@
       "type": "email",
       "isMalicious": false,
       "sources": 0,
+      "threatSources": 0,
       "categories": [],
       "evidence": {
         "verdict": "unknown",
@@ -108,7 +136,7 @@
         "contradictorySignals": [],
         "sourceSummary": {
           "count": 0,
-          "weightedStrength": -0.0,
+          "weightedStrength": 0.0,
           "highReliabilityCount": 0,
           "noiseWarnings": []
         },
@@ -127,6 +155,7 @@
       "type": "phone",
       "isMalicious": true,
       "sources": 2,
+      "threatSources": 2,
       "categories": [
         "robocall",
         "scam",
@@ -165,6 +194,7 @@
       "type": "phone",
       "isMalicious": false,
       "sources": 2,
+      "threatSources": 2,
       "categories": [
         "robocall",
         "scam"
@@ -203,6 +233,7 @@
       "type": "phone",
       "isMalicious": false,
       "sources": 0,
+      "threatSources": 0,
       "categories": [],
       "evidence": {
         "verdict": "unknown",
@@ -216,7 +247,7 @@
         "contradictorySignals": [],
         "sourceSummary": {
           "count": 0,
-          "weightedStrength": -0.0,
+          "weightedStrength": 0.0,
           "highReliabilityCount": 0,
           "noiseWarnings": []
         },

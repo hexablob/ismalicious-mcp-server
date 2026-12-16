@@ -7,11 +7,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalJson,
   createResultCache,
+  EXPIRED_SWEEP,
   keyIdentity,
   reportsPending,
+  type ResultCache,
 } from "../cache.js";
 import { HttpCancelledError, type HttpResponse } from "../http.js";
-import { createServer, markCached, type ServerConfig } from "../server.js";
+import {
+  createServer,
+  createSharedDispatchState,
+  markCached,
+  type ServerConfig,
+} from "../server.js";
 import { MCP_TOOLS } from "../tools/index.js";
 import { SERVER_VERSION } from "../version.js";
 import ipFixture from "./fixtures/check-ip-malicious.json";
@@ -23,6 +30,7 @@ import {
   sendJson,
   startLocalServer,
   stubHttp,
+  text,
   until,
   type LocalServer,
 } from "./helpers.js";
@@ -87,6 +95,10 @@ const ARGS: Record<string, Record<string, unknown>> = {
   watch_domain: { domain: "shop.example.com" },
   watch_dependencies: { content: '{"lockfileVersion":3}', name: "shop" },
   ack_finding: { findingId: "xfnd_1", status: "ACKNOWLEDGED" },
+  list_alerts: {},
+  ack_alert: { alertId: "alrt_1", status: "ACKNOWLEDGED" },
+  detection_rules: { kind: "sigma" },
+  check_package: { name: "chalk", version: "5.6.1" },
   bootstrap_key: { email: "a@b.co" },
 };
 
@@ -110,6 +122,15 @@ describe("X-Ismalicious-Tool on the wire", () => {
         `ismalicious-mcp/${SERVER_VERSION}`,
       );
     }
+    // The inbox on the real wire: a GET with the page, then a PATCH whose
+    // JSON body carries the status.
+    const inbox = api.requests.filter((r) => r.path.startsWith("/api/alerts"));
+    expect(inbox.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/api/alerts?limit=20&offset=0"],
+      ["PATCH", "/api/alerts/alrt_1"],
+    ]);
+    expect(inbox[1].headers["content-type"]).toBe("application/json");
+    expect(JSON.parse(inbox[1].body)).toEqual({ status: "ACKNOWLEDGED" });
   });
 
   it("names bootstrap_key too, on the web base, and then uses the minted key", async () => {
@@ -134,6 +155,43 @@ describe("X-Ismalicious-Tool on the wire", () => {
 });
 
 describe("surfaces", () => {
+  it("sends the inbox tools to rustBaseUrl, with the key, and the rest to baseUrl", async () => {
+    const api = await localApi();
+    const server = createServer({
+      baseUrl: `${api.origin}/api`,
+      rustBaseUrl: `${api.origin}/rust`,
+      apiKeyHeader: "abc",
+    });
+    await server.handle(call("list_alerts", ARGS.list_alerts, 1));
+    await server.handle(call("ack_alert", ARGS.ack_alert, 2));
+    await server.handle(call("check_url", ARGS.check_url, 3));
+    expect(api.requests.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/rust/alerts?limit=20&offset=0"],
+      ["PATCH", "/rust/alerts/alrt_1"],
+      [
+        "GET",
+        `/api/gate/url?u=${encodeURIComponent("https://evil.example/a")}`,
+      ],
+    ]);
+    for (const seen of api.requests)
+      expect(seen.headers["x-api-key"]).toBe("abc");
+  });
+
+  it("sends check_package to webBaseUrl, with the key and its name", async () => {
+    const api = await localApi();
+    const server = createServer({
+      baseUrl: `${api.origin}/api`,
+      webBaseUrl: `${api.origin}/web`,
+      apiKeyHeader: "abc",
+    });
+    await server.handle(call("check_package", ARGS.check_package, 1));
+    expect(api.requests.map((r) => [r.method, r.path])).toEqual([
+      ["GET", "/web/check/package?name=chalk&version=5.6.1"],
+    ]);
+    expect(api.requests[0].headers["x-api-key"]).toBe("abc");
+    expect(api.requests[0].headers["x-ismalicious-tool"]).toBe("check_package");
+  });
+
   it("sends web-surface tools to webHttp and the rest to http", async () => {
     const http = stubHttp();
     const webHttp = stubHttp({
@@ -490,6 +548,67 @@ describe("result cache", () => {
     expect(second.results[0]).not.toHaveProperty("input");
   });
 
+  it("stores refused bulk rows without their input and replays them exactly", async () => {
+    const post = vi.fn(async () =>
+      response(200, {
+        processed: 1,
+        results: [{ entity: "bad.org", type: "domain", isMalicious: true }],
+      }),
+    );
+    const shared = createSharedDispatchState();
+    const stored: unknown[] = [];
+    const cache: ResultCache = {
+      get: (key, nowMs) => shared.cache.get(key, nowMs),
+      set: (key, value, ttlSec, nowMs) => {
+        stored.push(value);
+        shared.cache.set(key, value, ttlSec, nowMs);
+      },
+      get size() {
+        return shared.cache.size;
+      },
+    };
+    const server = make(stubHttp({ post }), { shared: { ...shared, cache } });
+    const refused = [
+      "f".repeat(128),
+      "[.]",
+      "ab",
+      "AB",
+      "@not-an-address.example",
+      "1-800-FLOWERS",
+      "not a host",
+      `T1${"B".repeat(70)}`,
+    ];
+    const args = {
+      indicators: [refused[0], "bad[.]org", ...refused.slice(1)],
+    };
+    const firstText = text(await server.handle(call("check_indicators", args)));
+    clock += 5_000;
+    const second = parsed<Record<string, unknown>>(
+      await server.handle(call("check_indicators", args)),
+    );
+    expect(post).toHaveBeenCalledTimes(1);
+    const { _cache, ...replayed } = second;
+    expect(_cache).toEqual({ cached: true, ageSec: 5 });
+    // Byte for byte, key order included: what the first call answered.
+    expect(JSON.stringify(replayed)).toBe(firstText);
+    expect(JSON.parse(firstText).refused).toBe(refused.length);
+
+    // Each refused row is its item's index (AB shares ab's row); the API row
+    // is kept whole.
+    expect(stored).toHaveLength(1);
+    expect((stored[0] as { results: unknown[] }).results).toEqual([
+      0,
+      expect.objectContaining({ entity: "bad.org", input: "bad[.]org" }),
+      2,
+      3,
+      5,
+      6,
+      7,
+      8,
+    ]);
+    expect(JSON.stringify(stored[0])).not.toContain("not a host");
+  });
+
   it("does not share entries between different arguments", async () => {
     const http = ipHttp();
     const server = make(http);
@@ -601,6 +720,7 @@ describe("arguments an embedder of createServer hands over", () => {
     }
     expect(http.get).not.toHaveBeenCalled();
     expect(http.post).not.toHaveBeenCalled();
+    expect(http.patch).not.toHaveBeenCalled();
     // Absent or null arguments still mean none.
     const res = await keyed.handle({
       jsonrpc: "2.0",
@@ -868,6 +988,26 @@ describe("cache primitives", () => {
     expect(cache.get("a", 3)?.value).toBe(1);
     expect(cache.get("c", 3)?.value).toBe(3);
     expect(cache.size).toBe(2);
+  });
+
+  it("drops expired entries nobody reads again on the next set, never a live one", () => {
+    const cache = createResultCache(100);
+    cache.set("old-1", 1, 1, 0);
+    cache.set("live", 2, 60, 0);
+    cache.set("old-2", 3, 1, 0);
+    expect(cache.size).toBe(3);
+    cache.set("new", 4, 60, 1_000);
+    expect(cache.size).toBe(2);
+    expect(cache.get("live", 1_000)?.value).toBe(2);
+    expect(cache.get("new", 1_000)?.value).toBe(4);
+  });
+
+  it("looks at a bounded number of the oldest entries on each set", () => {
+    const cache = createResultCache(100);
+    for (let i = 0; i < EXPIRED_SWEEP * 2; i += 1)
+      cache.set(`old-${i}`, i, 1, 0);
+    cache.set("new", 1, 60, 1_000);
+    expect(cache.size).toBe(EXPIRED_SWEEP + 1);
   });
 
   it("canonicalises key order and drops undefined", () => {

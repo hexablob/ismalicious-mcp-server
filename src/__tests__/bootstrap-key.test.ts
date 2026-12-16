@@ -1,7 +1,7 @@
 /** Tests for `bootstrap_key`'s reading of a 429 from the issuance route */
 import { describe, expect, it, vi } from "vitest";
 
-import { bootstrapKey, isIssuanceRefusal } from "../tools/bootstrap-key.js";
+import { bootstrapKey, issuanceRefusalOf } from "../tools/bootstrap-key.js";
 import type { ToolContext } from "../tools/types.js";
 import { response, stubHttp } from "./helpers.js";
 
@@ -17,25 +17,29 @@ function ctxAnswering(status: number, json: unknown): ToolContext {
   };
 }
 
-describe("isIssuanceRefusal", () => {
-  it("recognises both issuance buckets' messages", () => {
+/** The shared per-IP bucket's 429, as `/api/keys/instant` words it. */
+const SHARED_IP_REFUSAL =
+  "Too many API keys requested from this address. Try again in 11h, or create an account at https://ismalicious.com/auth/register.";
+
+describe("issuanceRefusalOf", () => {
+  it("tells this channel's bucket from the shared per-IP one", () => {
     expect(
-      isIssuanceRefusal(
+      issuanceRefusalOf(
         "One API key per address per day on this channel. Use the key already issued.",
       ),
-    ).toBe(true);
-    expect(
-      isIssuanceRefusal("Too many API keys requested from this address."),
-    ).toBe(true);
+    ).toBe("channel");
+    expect(issuanceRefusalOf(SHARED_IP_REFUSAL)).toBe("shared_ip");
   });
 
   it("does not read another 429 as one", () => {
-    expect(
-      isIssuanceRefusal(
-        "Anonymous callers get 10 requests per hour. Register or sign in.",
-      ),
-    ).toBe(false);
-    expect(isIssuanceRefusal(undefined)).toBe(false);
+    for (const message of [
+      "Anonymous callers get 10 requests per hour. Register or sign in.",
+      "Too many requests for this email address today. Try again in 5h.",
+      "Instant API keys are paused until 00:00 UTC (in 3h): today's issuance limit is reached.",
+      undefined,
+    ]) {
+      expect(issuanceRefusalOf(message)).toBeNull();
+    }
   });
 });
 
@@ -53,6 +57,23 @@ describe("bootstrap_key on a 429", () => {
     if (result.ok) return;
     expect(result.error.quota?.kind).toBe("issuance");
     expect(result.error.hint).toContain("Use the key already issued");
+  });
+
+  it("says the shared allowance is spent, not that a key was issued, on the shared per-IP refusal", async () => {
+    const result = await bootstrapKey.call(
+      { email: "a@b.co" },
+      ctxAnswering(429, {
+        error: "Rate limit exceeded",
+        message: SHARED_IP_REFUSAL,
+      }),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toBe(SHARED_IP_REFUSAL);
+    expect(result.error.quota).toMatchObject({ kind: "issuance", limit: 3 });
+    expect(result.error.hint).toContain("shared allowance");
+    expect(result.error.hint).toContain("/auth/register");
+    expect(result.error.hint).not.toContain("already issued");
   });
 
   it("keeps the generic envelope on any other 429", async () => {

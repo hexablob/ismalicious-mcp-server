@@ -232,6 +232,18 @@ describe("one retry on a dead pooled socket", () => {
     expect(server.requests).toHaveLength(2);
   });
 
+  it("never retries a PATCH: it may already have changed its target", async () => {
+    const server = await serve(resetSecond);
+    const http = client(server, pool());
+    await http.patch("/alerts/a1", { status: "RESOLVED" });
+    await expect(
+      http.patch("/alerts/a2", { status: "RESOLVED" }),
+    ).rejects.toBeInstanceOf(HttpNetworkError);
+    await sleep(50);
+    expect(server.requests).toHaveLength(2);
+    expect(server.requests.map((r) => r.method)).toEqual(["PATCH", "PATCH"]);
+  });
+
   it("does not retry a reset on a fresh socket", async () => {
     const server = await serve((_req, res) => {
       res.socket?.destroy();
@@ -274,6 +286,32 @@ describe("redirects", () => {
       /elsewhere\.example/,
     );
     expect(server.requests).toHaveLength(1);
+  });
+
+  it("follows a PATCH only on 307/308, which keep the method and the body", async () => {
+    const server = await serve((req, res) => {
+      if (req.url === "/api/found") {
+        res.writeHead(302, { Location: "/api/elsewhere" });
+        res.end();
+        return;
+      }
+      if (req.url === "/api/temporary") {
+        res.writeHead(307, { Location: "/api/moved" });
+        res.end();
+        return;
+      }
+      sendJson(res, { at: req.url });
+    });
+    const http = client(server, pool());
+    const found = await http.patch("/found", { status: "OPEN" });
+    expect(found.status).toBe(302);
+    const moved = await http.patch("/temporary", { status: "OPEN" });
+    expect(moved.json).toEqual({ at: "/api/moved" });
+    expect(server.requests.map((r) => [r.method, r.path, r.body])).toEqual([
+      ["PATCH", "/api/found", '{"status":"OPEN"}'],
+      ["PATCH", "/api/temporary", '{"status":"OPEN"}'],
+      ["PATCH", "/api/moved", '{"status":"OPEN"}'],
+    ]);
   });
 
   it("stops after a bounded number of hops", async () => {

@@ -23,6 +23,14 @@ export interface ToolContext {
    * then `ISMALICIOUS_TIMEOUT_MS`, then the tool's own default.
    */
   timeoutMs: number;
+  /**
+   * The base URL `http` sends this tool's requests to (`ISMALICIOUS_API_BASE`,
+   * or `ISMALICIOUS_WEB_BASE` for a `web` tool), for an answer that names a
+   * URL the caller fetches itself. Absent on the remote transport, whose base
+   * is an internal address its callers cannot reach, and in a hand-built
+   * context: such an answer names the public host instead.
+   */
+  baseUrl?: string;
 }
 
 export type ToolResult =
@@ -51,8 +59,11 @@ export const READ_ONLY_TOOL: ToolAnnotations = {
  * Which deployment serves the tool's route. `api` routes exist on both
  * `https://ismalicious.com/api` and the Rust host; `web` routes exist only in
  * the Next.js app (`/keys/instant`), so they follow `ISMALICIOUS_WEB_BASE`.
+ * `rust` routes take a key only on the Rust host: Next serves the same path
+ * to a browser session alone (`/alerts`), so on the default base they go to
+ * `https://api.ismalicious.com` (`resolveBases` in config.ts).
  */
-export type ToolSurface = "api" | "web";
+export type ToolSurface = "api" | "web" | "rust";
 
 export interface ToolDefinition {
   name: string;
@@ -97,10 +108,18 @@ export interface ToolDefinition {
   /**
    * A result shared under that key, as this call should see it: re-attaches
    * what the call's own arguments add but the key leaves out (the input as
-   * typed, before refanging). Applied to every cached or shared result
-   * handed to a caller; must be idempotent.
+   * typed, before refanging), and restores what `cacheValue` left out.
+   * Applied to every cached or shared result handed to a caller; must be
+   * idempotent.
    */
   rebind?(value: unknown, args: Record<string, unknown>): unknown;
+  /**
+   * What the cache stores of a successful result, when less than all of it:
+   * what `rebind` rebuilds exactly from the arguments of any call under the
+   * same key may be left out. Never handed to a caller as it is; defaults to
+   * the result.
+   */
+  cacheValue?(value: unknown, args: Record<string, unknown>): unknown;
   call(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
 }
 

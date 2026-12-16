@@ -3,8 +3,17 @@
  * `/surveillance/sources`, `/surveillance/findings/bulk-status`), added in
  * 0.8.0. Every field is optional: the server keeps working against an API
  * that answers less. A count the API does not know stays absent — never 0.
+ *
+ * A finding matched on VulnCheck's ranges arrives with VulnCheck's notice in
+ * `notices` (its Service Terms §12 want one « in its outputs », and a tool
+ * answer is one): the text is passed on verbatim, once per answer and on
+ * each finding line that rests on it.
  */
 
+import {
+  type CveAttributionProjection,
+  projectAttribution,
+} from "./attribution.js";
 import {
   arr,
   bool,
@@ -50,6 +59,7 @@ export function projectExploitedCves(
   count: number;
   cves: ExploitedCveProjection[];
   note: string;
+  attribution: CveAttributionProjection;
 } {
   const body = rec(json) ?? {};
   const cves = arr(body.cves)
@@ -89,13 +99,32 @@ export function projectExploitedCves(
     count: num(body.count) ?? cves.length,
     cves,
     note: "confirmed = CISA KEV, CISA SSVC active, or two independent catalogues; reported = one catalogue. Not in this list does not mean not exploited.",
+    attribution: projectAttribution(body.attribution),
   }) as {
     days?: number;
     generatedAt?: string;
     count: number;
     cves: ExploitedCveProjection[];
     note: string;
+    attribution: CveAttributionProjection;
   };
+}
+
+/** The notice texts of `notices` (API `SourceNotice[]`), once each. */
+function noticeTexts(...lists: unknown[]): string[] {
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const notice of arr(list).filter(isRec)) {
+      const text = str(notice.text);
+      if (text && !out.includes(text)) out.push(text);
+    }
+  }
+  return out;
+}
+
+/** `undefined` for no notice, so `compact` leaves the key out. */
+function noticesField(texts: string[]): string[] | undefined {
+  return texts.length > 0 ? texts : undefined;
 }
 
 function findingLine(f: Rec): Rec {
@@ -125,6 +154,7 @@ function findingLine(f: Rec): Rec {
     kev: bool(f.isKev),
     components,
     url: `${SITE}/app/surveillance?finding=${encodeURIComponent(id)}`,
+    notices: noticesField(noticeTexts(f.notices)),
   });
 }
 
@@ -171,6 +201,8 @@ export function projectCreatedSource(json: unknown): Rec {
         .map(findingLine),
     },
     exposureUrl: `${SITE}/app/surveillance`,
+    // Every finding counted above, not only the ten listed.
+    notices: noticesField(noticeTexts(...findings.map((f) => f.notices))),
   });
 }
 

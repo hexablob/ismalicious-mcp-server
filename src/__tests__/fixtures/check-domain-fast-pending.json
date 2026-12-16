@@ -9,17 +9,6 @@
   "reputation": null,
   "blocklistHits": 1,
   "blocklistListed": true,
-  "sources": [
-    {
-      "name": "URLhaus Host File",
-      "type": "domain",
-      "category": "malware",
-      "categories": [
-        "malware"
-      ],
-      "confidenceBase": 80.0
-    }
-  ],
   "certificateFacts": {
     "status": "not_applicable",
     "live": null,
@@ -42,6 +31,7 @@
     "factors": [
       {
         "name": "Threat feeds",
+        "key": "threatFeeds",
         "weight": 0.45,
         "score": 25.0,
         "contribution": 11.25,
@@ -49,6 +39,7 @@
       },
       {
         "name": "Infrastructure",
+        "key": "infrastructure",
         "weight": 0.23,
         "score": 34.0,
         "contribution": 7.82,
@@ -56,16 +47,39 @@
       },
       {
         "name": "Context",
+        "key": "context",
         "weight": 0.1,
         "score": 0.0,
         "contribution": 0.0,
         "description": "No extra contextual drivers"
       }
     ],
-    "summary": "Low risk. Primary concerns: infrastructure."
+    "summary": "Low risk. Primary concerns: infrastructure.",
+    "summaryCode": {
+      "code": "risk_summary",
+      "params": {
+        "level": "low",
+        "threatListings": 1,
+        "malicious": false,
+        "concerns": [
+          "infrastructure"
+        ]
+      }
+    },
+    "adjustments": [
+      {
+        "code": "weights_rescaled",
+        "effect": {
+          "op": "rescale",
+          "value": 0.78,
+          "from": 19.07,
+          "to": 24.45
+        }
+      }
+    ]
   },
   "confidence": {
-    "score": 53,
+    "score": 56,
     "level": "medium",
     "factors": [
       {
@@ -84,10 +98,10 @@
       },
       {
         "name": "Inter-Provider Agreement",
-        "score": 30.0,
+        "score": 50.0,
         "weight": 0.12,
-        "contribution": 3.5999999999999996,
-        "description": "Provider disagreement detected: Feeds list entity; scanner sample incomplete"
+        "contribution": 6.0,
+        "description": "No cross-provider signals available"
       },
       {
         "name": "Data Completeness",
@@ -120,24 +134,10 @@
     ]
   },
   "crossCorrelation": {
-    "signals": [
-      {
-        "type": "source_disagreement",
-        "severity": "low",
-        "title": "Feeds list entity; scanner sample incomplete",
-        "description": "1 blocklist feed match, but no reliable multi-engine sample (quota, outage, or cache-only). Prefer threat feeds and infrastructure context.",
-        "riskImpact": -6,
-        "confidenceImpact": -5,
-        "metadata": {
-          "agreementType": "vt_clean_sources_flagged",
-          "vtClean": 0,
-          "sourceCount": 1
-        }
-      }
-    ],
-    "riskModifier": -6,
-    "confidenceModifier": -5,
-    "summary": "1 cross-provider signal detected (risk -6, confidence -5)."
+    "signals": [],
+    "riskModifier": 0,
+    "confidenceModifier": 0,
+    "summary": "No cross-provider anomalies detected."
   },
   "mitre": {
     "tactics": [
@@ -194,6 +194,17 @@
       "M1049 - Antivirus/Antimalware"
     ]
   },
+  "sources": [
+    {
+      "name": "URLhaus Host File",
+      "type": "domain",
+      "category": "malware",
+      "categories": [
+        "malware"
+      ],
+      "confidenceBase": 80.0
+    }
+  ],
   "dataTrust": {
     "observedAt": "2026-09-30T12:00:00+00:00",
     "lastUpdated": null,
@@ -236,28 +247,21 @@
       ],
       "facetFreshness": {}
     },
+    "providerAgreement": {
+      "status": "unknown",
+      "summary": "No cross-provider correlation signals available",
+      "contradictorySignals": []
+    },
     "certificates": {
       "state": "not_applicable",
       "source": null
-    },
-    "providerAgreement": {
-      "status": "disagreement",
-      "summary": "1 cross-provider signal detected (risk -6, confidence -5).",
-      "contradictorySignals": [
-        {
-          "type": "source_disagreement",
-          "severity": "low",
-          "title": "Feeds list entity; scanner sample incomplete",
-          "description": "1 blocklist feed match, but no reliable multi-engine sample (quota, outage, or cache-only). Prefer threat feeds and infrastructure context."
-        }
-      ]
     }
   },
   "evidence": {
     "verdict": "low",
     "score": 24,
     "confidence": {
-      "score": 53,
+      "score": 56,
       "level": "medium"
     },
     "observedAt": "2026-09-30T12:00:00+00:00",
@@ -265,17 +269,9 @@
       "Low risk. Primary concerns: infrastructure.",
       "Primary classification: malware",
       "1 source list this entity (weighted strength 0.80)",
-      "Provider disagreement requires analyst review",
-      "Confidence: medium (53/100)"
+      "Confidence: medium (56/100)"
     ],
-    "contradictorySignals": [
-      {
-        "type": "source_disagreement",
-        "severity": "low",
-        "title": "Feeds list entity; scanner sample incomplete",
-        "description": "1 blocklist feed match, but no reliable multi-engine sample (quota, outage, or cache-only). Prefer threat feeds and infrastructure context."
-      }
-    ],
+    "contradictorySignals": [],
     "sourceSummary": {
       "count": 1,
       "weightedStrength": 0.8,
@@ -284,8 +280,41 @@
     },
     "freshness": "unknown",
     "dataAgeHours": null,
-    "recommendedAction": "review",
-    "analystStatus": "new"
+    "recommendedAction": "monitor",
+    "analystStatus": "new",
+    "reasonCodes": [
+      {
+        "code": "risk_summary",
+        "params": {
+          "level": "low",
+          "threatListings": 1,
+          "malicious": false,
+          "concerns": [
+            "infrastructure"
+          ]
+        }
+      },
+      {
+        "code": "classification",
+        "params": {
+          "category": "malware"
+        }
+      },
+      {
+        "code": "threat_listings",
+        "params": {
+          "count": 1,
+          "weightedStrength": 0.8
+        }
+      },
+      {
+        "code": "confidence",
+        "params": {
+          "level": "medium",
+          "score": 56
+        }
+      }
+    ]
   },
   "pending": [
     "dns",

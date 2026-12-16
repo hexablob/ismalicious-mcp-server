@@ -14,7 +14,7 @@ const HOSTNAME =
 
 /**
  * Starts watching something on the customer's account: a write, nothing
- * destroyed, and adding the same domain or project again returns the source
+ * destroyed, and adding the same domain again returns the source
  * already there (the API's idempotent re-add) rather than a second one.
  */
 export const WATCH_TOOL: ToolAnnotations = {

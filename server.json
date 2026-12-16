@@ -2,22 +2,22 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.ismalicious/mcp-server",
   "title": "isMalicious threat intelligence for AI agents",
-  "description": "Reputation for IPs, domains, URLs, hashes, emails, phones; CVEs; injection and email scans",
-  "version": "0.8.0",
-  "websiteUrl": "https://ismalicious.com/prompt-injection-scanner",
+  "description": "IP, domain, URL, hash, email, phone reputation; CVEs; YARA/Sigma rules; injection and email scans",
+  "version": "0.11.0",
+  "websiteUrl": "https://ismalicious.com/mcp?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@ismalicious/mcp-server",
-      "version": "0.8.0",
+      "version": "0.11.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "ISMALICIOUS_API_KEY",
-          "description": "API key from https://ismalicious.com/app/account. Optional: without it the server starts in bootstrap mode and offers bootstrap_key.",
+          "description": "API key from https://ismalicious.com/app/account?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server. Optional: without it the server starts in bootstrap mode and offers bootstrap_key.",
           "isRequired": false,
           "isSecret": true
         },
@@ -35,13 +35,13 @@
         },
         {
           "name": "ISMALICIOUS_TIMEOUT_MS",
-          "description": "Replaces every tool's timeout, in milliseconds (defaults: gate 15000, check_indicator 25000, CVE and exploited_cves 10000, search_indicators 20000, check_indicators 60000, check_password_exposure 10000, scan_email 20000, watch_domain 30000, watch_dependencies 45000, ack_finding 10000). ISMALICIOUS_TIMEOUT_<TOOL>_MS, e.g. ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS, sets one tool's timeout and wins over it",
+          "description": "Replaces every tool's timeout, in milliseconds (defaults: gate 15000, check_indicator 25000, CVE and exploited_cves 10000, search_indicators 20000, check_indicators 60000, check_password_exposure 10000, scan_email 20000, watch_domain 30000, watch_dependencies 45000, ack_finding 10000, list_alerts 10000, ack_alert 10000, detection_rules 10000, check_package 30000). ISMALICIOUS_TIMEOUT_<TOOL>_MS, e.g. ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS, sets one tool's timeout and wins over it",
           "isRequired": false,
           "isSecret": false
         },
         {
           "name": "ISMALICIOUS_WEB_BASE",
-          "description": "Base URL for bootstrap_key, a route only https://ismalicious.com/api serves (defaults to ISMALICIOUS_API_BASE, or https://ismalicious.com/api when that is api.ismalicious.com)",
+          "description": "Base URL for bootstrap_key and check_package, routes only https://ismalicious.com/api serves (defaults to ISMALICIOUS_API_BASE, or https://ismalicious.com/api when that is api.ismalicious.com)",
           "isRequired": false,
           "isSecret": false
         },
@@ -67,7 +67,7 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer <apiKey>:<apiSecret>, the key pair from https://ismalicious.com/app/account. Every tool but check_password_exposure (local only) and bootstrap_key.",
+          "description": "Bearer <apiKey>:<apiSecret>, the key pair from https://ismalicious.com/app/account?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server. Every tool but check_password_exposure (local only) and bootstrap_key.",
           "isRequired": true,
           "isSecret": true
         }

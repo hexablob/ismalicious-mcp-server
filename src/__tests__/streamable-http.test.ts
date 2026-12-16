@@ -4,17 +4,38 @@
  * on, the credential forms, what a remote caller is never offered, the
  * headers each tool call carries, and the cache shared across requests.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { keyIdentity, type ResultCache } from "../cache.js";
 import {
+  HttpCancelledError,
+  type HttpResponse,
+  type RequestOptions,
+} from "../http.js";
+import {
+  BODY_BUDGET_BYTES,
+  BODY_BUDGET_RETRY_AFTER_S,
   createRemoteSharedState,
   credentialFrom,
   handleStreamableHttp,
+  KEY_CHECK_TTL_MS,
   KEY_CHECK_USER_AGENT,
+  MAX_BODY_BYTES,
   normalizeCredential,
   REMOTE_USER_AGENT,
+  type RemoteSharedState,
   type StreamableHttpOptions,
 } from "../streamable-http.js";
-import { sendJson, startLocalServer, type LocalServer } from "./helpers.js";
+import {
+  deferred,
+  response,
+  sendJson,
+  startLocalServer,
+  stubHttp,
+  until,
+  type LocalServer,
+} from "./helpers.js";
 
 const KEY = "key_123:secret_456";
 const KEY_B64 = Buffer.from(KEY).toString("base64");
@@ -45,6 +66,10 @@ async function rust(): Promise<LocalServer> {
     }
     if (seen.path.startsWith("/cve")) {
       sendJson(res, { id: "CVE-2021-44228", cvss: 10, severity: "critical" });
+      return;
+    }
+    if (seen.path.startsWith("/gate/url")) {
+      sendJson(res, { verdict: "allow" });
       return;
     }
     sendJson(res, { error: "not found" }, 404);
@@ -108,6 +133,43 @@ function toolPayload(body: { result: { content: { text: string }[] } }) {
   return JSON.parse(body.result.content[0].text) as Record<string, unknown>;
 }
 
+async function payloadOf(res: Response) {
+  return toolPayload(
+    (await res.json()) as { result: { content: { text: string }[] } },
+  );
+}
+
+/** Shared state whose cache reports each key it is asked for and each value it keeps. */
+function recordingState() {
+  const state = createRemoteSharedState();
+  const keys: string[] = [];
+  const stored: unknown[] = [];
+  const cache: ResultCache = {
+    get: (key, nowMs) => {
+      keys.push(key);
+      return state.cache.get(key, nowMs);
+    },
+    set: (key, value, ttlSec, nowMs) => {
+      keys.push(key);
+      stored.push(value);
+      state.cache.set(key, value, ttlSec, nowMs);
+    },
+    get size() {
+      return state.cache.size;
+    },
+  };
+  const shared: RemoteSharedState = { ...state, cache };
+  return { shared, keys, stored };
+}
+
+/** Rust stand-in without a socket: accepts the key, answers nothing else. */
+function keyOnlyHttp() {
+  return stubHttp({
+    get: vi.fn(async () => response(200, { remaining: 100 })),
+    post: vi.fn(async () => response(500, { error: "unexpected" })),
+  });
+}
+
 describe("credentials", () => {
   it("normalises the raw pair and its base64 to one X-API-KEY value", () => {
     expect(normalizeCredential(KEY)).toBe(KEY_B64);
@@ -149,6 +211,172 @@ describe("credentials", () => {
       authorization: `Bearer ${KEY}`,
     });
     expect(credentialFrom(headers)).toBe(KEY_B64);
+  });
+});
+
+describe("restricted tool profiles", () => {
+  const readOnlyTools = [
+    "scan_before_use",
+    "check_url",
+    "check_indicator",
+    "get_cve",
+    "recent_cves",
+    "search_indicators",
+    "check_indicators",
+    "scan_email",
+    "exploited_cves",
+  ];
+
+  it("lists only the allowed remote tools without changing the unrestricted list", async () => {
+    const server = await rust();
+    const request = { jsonrpc: "2.0", id: 2, method: "tools/list" };
+    const filtered = await handleStreamableHttp(
+      post(request, { Authorization: "" }),
+      options(server, { allowedTools: readOnlyTools }),
+    );
+    const listed = (await filtered.json()) as {
+      result: {
+        tools: { name: string; annotations: { readOnlyHint: boolean } }[];
+      };
+    };
+    expect(listed.result.tools.map((t) => t.name)).toEqual(readOnlyTools);
+    expect(listed.result.tools.every((t) => t.annotations.readOnlyHint)).toBe(
+      true,
+    );
+
+    const unrestricted = await handleStreamableHttp(
+      post(request, { Authorization: "" }),
+      options(server),
+    );
+    const full = (await unrestricted.json()) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(full.result.tools.map((t) => t.name)).toEqual([
+      ...readOnlyTools,
+      "watch_domain",
+      "watch_dependencies",
+      "ack_finding",
+      "list_alerts",
+      "ack_alert",
+      "detection_rules",
+      "check_package",
+    ]);
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it("refuses direct calls outside the profile before arguments or any tool HTTP work", async () => {
+    const http = keyOnlyHttp();
+    const shared = createRemoteSharedState();
+    shared.checkedKeys.set(keyIdentity(KEY_B64), Date.now() + KEY_CHECK_TTL_MS);
+    // The account writes, and the alert inbox: a read-only consent does not
+    // reach the caller's alerts either.
+    for (const name of [
+      "watch_domain",
+      "watch_dependencies",
+      "ack_finding",
+      "list_alerts",
+      "ack_alert",
+    ]) {
+      const res = await handleStreamableHttp(post(call(name, {})), {
+        baseUrl: "https://api.invalid",
+        allowedTools: readOnlyTools,
+        shared,
+        http,
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        jsonrpc: "2.0",
+        id: 7,
+        error: {
+          code: -32602,
+          message: "Tool not available for this connection.",
+        },
+      });
+    }
+    expect(http.get).not.toHaveBeenCalled();
+    expect(http.post).not.toHaveBeenCalled();
+    expect(http.patch).not.toHaveBeenCalled();
+  });
+
+  it("enforces the allowlist inside a batch containing discovery and a write", async () => {
+    const http = keyOnlyHttp();
+    const shared = createRemoteSharedState();
+    shared.checkedKeys.set(keyIdentity(KEY_B64), Date.now() + KEY_CHECK_TTL_MS);
+    const res = await handleStreamableHttp(
+      post([
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        call("watch_domain", { domain: "example.org" }, 2),
+      ]),
+      {
+        baseUrl: "https://api.invalid",
+        allowedTools: ["get_cve"],
+        shared,
+        http,
+      },
+    );
+    const answers = (await res.json()) as {
+      result?: { tools: { name: string }[] };
+      error?: { code: number };
+    }[];
+    expect(answers[0].result?.tools.map((t) => t.name)).toEqual(["get_cve"]);
+    expect(answers[1].error?.code).toBe(-32602);
+    expect(http.get).not.toHaveBeenCalled();
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it("treats an empty allowlist as no permissions", async () => {
+    const server = await rust();
+    const opts = options(server, { allowedTools: [] });
+    const list = await handleStreamableHttp(
+      post(
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { Authorization: "" },
+      ),
+      opts,
+    );
+    expect(await list.json()).toMatchObject({ result: { tools: [] } });
+    const res = await handleStreamableHttp(
+      post(call("get_cve", { id: "CVE-2021-44228" })),
+      opts,
+    );
+    expect(await res.json()).toMatchObject({ error: { code: -32602 } });
+    expect(server.requests.map((r) => r.path)).toEqual(["/gate/quota"]);
+  });
+
+  it("returns an allowed result as JSON in TextContent for Google clients", async () => {
+    const server = await rust();
+    const res = await handleStreamableHttp(
+      post(call("get_cve", { id: "CVE-2021-44228" })),
+      options(server, { allowedTools: ["get_cve"] }),
+    );
+    const body = (await res.json()) as {
+      result: { content: { type: string; text: string }[]; isError: boolean };
+    };
+    expect(body.result.isError).toBe(false);
+    expect(body.result.content).toHaveLength(1);
+    expect(body.result.content[0].type).toBe("text");
+    expect(JSON.parse(body.result.content[0].text)).toMatchObject({
+      id: "CVE-2021-44228",
+    });
+    expect(server.requests.map((r) => r.path)).toEqual([
+      "/gate/quota",
+      "/cve?id=CVE-2021-44228",
+    ]);
+  });
+
+  it("publishes the supplied profile instructions at initialization", async () => {
+    const server = await rust();
+    const instructions =
+      "IsMalicious provides read-only threat reputation and vulnerability evidence.";
+    const res = await handleStreamableHttp(
+      post(initialize, { Authorization: "" }),
+      options(server, {
+        allowedTools: readOnlyTools,
+        serverInstructions: instructions,
+      }),
+    );
+    expect(await res.json()).toMatchObject({ result: { instructions } });
+    expect(server.requests).toHaveLength(0);
   });
 });
 
@@ -419,6 +647,42 @@ describe("tool calls", () => {
     expect(seen?.headers.authorization).toBeUndefined();
   });
 
+  it("send a website-only tool to webBaseUrl, with the key, the tool name and the address", async () => {
+    const api = await rust();
+    const web = await startLocalServer((_req, res) =>
+      sendJson(res, {
+        name: "chalk",
+        registry: "npm",
+        version: "5.6.1",
+        verdict: "compromised-release",
+        reason: null,
+        releases: [{ version: "5.6.1", firstSeen: null, lastSeen: null }],
+        releasesKnown: 1,
+        firstSeen: null,
+        lastSeen: null,
+        pageUrl: "https://ismalicious.com/package/chalk",
+      }),
+    );
+    cleanup.push(() => web.close());
+    const res = await handleStreamableHttp(
+      post(call("check_package", { name: "chalk", version: "5.6.1" }), {
+        "X-Real-IP": "203.0.113.9",
+      }),
+      options(api, { webBaseUrl: `${web.origin}/api` }),
+    );
+    expect((await payloadOf(res)).verdict).toBe("compromised-release");
+    expect(web.requests.map((r) => r.path)).toEqual([
+      "/api/check/package?name=chalk&version=5.6.1",
+    ]);
+    const seen = web.requests[0];
+    expect(seen?.headers["x-api-key"]).toBe(KEY_B64);
+    expect(seen?.headers["x-ismalicious-tool"]).toBe("check_package");
+    expect(seen?.headers["x-real-ip"]).toBe("203.0.113.9");
+    expect(seen?.headers["user-agent"]).toBe(REMOTE_USER_AGENT);
+    // The Rust host saw the key check only, never the package.
+    expect(api.requests.some((r) => r.path.includes("package"))).toBe(false);
+  });
+
   it("share the result cache across requests for one key, never across keys", async () => {
     const server = await rust();
     const opts = options(server);
@@ -440,6 +704,79 @@ describe("tool calls", () => {
     expect(other.status).toBe(401);
     expect(cveCalls()).toBe(1);
   });
+
+  it("key the shared cache on a digest of the arguments, whatever their size", async () => {
+    const server = await rust();
+    const { shared, keys } = recordingState();
+    const opts = options(server, { shared });
+    const padded = call("check_url", {
+      url: "https://evil.example/a",
+      pad: "x".repeat(1024 * 1024),
+    });
+    expect((await handleStreamableHttp(post(padded), opts)).status).toBe(200);
+    const again = await handleStreamableHttp(post(padded), opts);
+    expect((await payloadOf(again))._cache).toMatchObject({
+      cached: true,
+    });
+    expect(
+      server.requests.filter((r) => r.path.startsWith("/gate/url")),
+    ).toHaveLength(1);
+    // A miss, its store, then the hit.
+    expect(keys).toHaveLength(3);
+    for (const key of keys) expect(key.length).toBeLessThan(256);
+  });
+
+  it("keep batches refused before sending small in the shared cache, and still replay them", async () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const { shared, stored } = recordingState();
+    const http = keyOnlyHttp();
+    const opts: StreamableHttpOptions = {
+      baseUrl: "https://api.invalid",
+      shared,
+      http,
+    };
+    // Inputs of 2 KiB that are no indicator (no dot): refused here, never
+    // sent, no request charged. A quarter of the 100 a batch may hold, so
+    // that typing them stays quick.
+    const batch = (n: number) =>
+      call("check_indicators", {
+        indicators: Array.from(
+          { length: 25 },
+          (_, i) => `${"x".repeat(2_040)}${n}x${i}`,
+        ),
+      });
+    const first = await handleStreamableHttp(post(batch(0)), opts);
+    const firstText = (
+      (await first.json()) as { result: { content: { text: string }[] } }
+    ).result.content[0].text;
+    expect(JSON.parse(firstText).refused).toBe(25);
+
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    for (let n = 1; n <= 300; n += 1) {
+      const res = await handleStreamableHttp(post(batch(n)), opts);
+      expect(res.status).toBe(200);
+      await res.arrayBuffer();
+    }
+    gc();
+    const grown = process.memoryUsage().heapUsed - before;
+
+    expect(http.post).not.toHaveBeenCalled();
+    expect(shared.cache.size).toBe(301);
+    // Each entry used to keep every input and its error: these 300 grew the
+    // heap by ~33 MiB (~190 MiB with 100 inputs a batch), ~1 MiB now.
+    for (const value of stored) {
+      expect(JSON.stringify(value).length).toBeLessThan(1_024);
+    }
+    expect(grown).toBeLessThan(8 * 1024 * 1024);
+
+    const { _cache, ...replayed } = await payloadOf(
+      await handleStreamableHttp(post(batch(0)), opts),
+    );
+    expect(_cache).toMatchObject({ cached: true });
+    expect(JSON.stringify(replayed)).toBe(firstText);
+  }, 120_000);
 
   it("do not tell a remote caller where the API lives when it is down", async () => {
     const server = await rust();
@@ -558,6 +895,45 @@ describe("what never reaches the API", () => {
     expect(upstream(server)).toEqual([]);
   });
 
+  it("cancels the API call in flight when the caller hangs up, and answers 202", async () => {
+    const received = deferred<AbortSignal | undefined>();
+    const http = stubHttp({
+      get: vi.fn((path: string, options?: RequestOptions) => {
+        if (path === "/gate/quota") return Promise.resolve(response(200, {}));
+        received.resolve(options?.signal);
+        // As the real transport does: the request fails once its signal aborts.
+        return new Promise<HttpResponse>((_, reject) => {
+          options?.signal?.addEventListener(
+            "abort",
+            () => reject(new HttpCancelledError()),
+            { once: true },
+          );
+        });
+      }),
+    });
+    const controller = new AbortController();
+    const pending = handleStreamableHttp(
+      post(
+        call("get_cve", { id: "CVE-2021-44228" }),
+        {},
+        { signal: controller.signal },
+      ),
+      {
+        baseUrl: "https://api.invalid",
+        shared: createRemoteSharedState(),
+        http,
+      },
+    );
+    const signal = await received.promise;
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    const res = await pending;
+    expect(signal?.aborted).toBe(true);
+    // Nothing is left to answer: the cancelled call is never replied to.
+    expect(res.status).toBe(202);
+    expect(await res.text()).toBe("");
+  });
+
   it("runs one tools/call per batch and refuses the rest", async () => {
     const server = await rust();
     const res = await handleStreamableHttp(
@@ -611,5 +987,335 @@ describe("what never reaches the API", () => {
     const text = await res.text();
     expect(text).toContain("could not be reached");
     expect(text).not.toContain("127.0.0.1");
+  });
+});
+
+describe("the key check", () => {
+  it("is not repeated within its window, while Rust still authenticates every call", async () => {
+    const t0 = Date.parse("2026-10-27T12:00:00Z");
+    let clock = t0;
+    let revoked = false;
+    const paths: string[] = [];
+    const http = stubHttp({
+      get: vi.fn(async (path: string) => {
+        paths.push(path);
+        if (revoked) return response(401, { error: "Unauthorized" });
+        if (path === "/gate/quota") return response(200, { remaining: 100 });
+        return response(200, { id: "CVE-2021-44228", cvss: 10 });
+      }),
+    });
+    const opts: StreamableHttpOptions = {
+      baseUrl: "https://api.invalid",
+      shared: createRemoteSharedState(),
+      http,
+      now: () => new Date(clock),
+    };
+    const keyChecks = () => paths.filter((p) => p === "/gate/quota").length;
+    const cve = call("get_cve", { id: "CVE-2021-44228" });
+
+    expect((await handleStreamableHttp(post(cve), opts)).status).toBe(200);
+    expect(keyChecks()).toBe(1);
+
+    revoked = true;
+    clock = t0 + KEY_CHECK_TTL_MS - 1;
+    // The same key's cached result is replayed until the window ends…
+    const replay = await handleStreamableHttp(post(cve), opts);
+    expect(replay.status).toBe(200);
+    expect((await payloadOf(replay))._cache).toMatchObject({
+      cached: true,
+    });
+    // …and a call the cache cannot answer reaches Rust, which refuses it.
+    const fresh = await handleStreamableHttp(
+      post(call("get_cve", { id: "CVE-2024-3094" })),
+      opts,
+    );
+    expect(fresh.status).toBe(200);
+    expect(
+      ((await fresh.json()) as { result: { isError: boolean } }).result.isError,
+    ).toBe(true);
+    expect(keyChecks()).toBe(1);
+
+    clock = t0 + KEY_CHECK_TTL_MS;
+    expect((await handleStreamableHttp(post(cve), opts)).status).toBe(401);
+    expect(keyChecks()).toBe(2);
+  });
+
+  it("remembers at most 10,000 accepted keys, forgetting the oldest", async () => {
+    const shared = createRemoteSharedState();
+    const opts: StreamableHttpOptions = {
+      baseUrl: "https://api.invalid",
+      shared,
+      http: keyOnlyHttp(),
+    };
+    const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+    const identity = (i: number) =>
+      keyIdentity(normalizeCredential(`key_${i}:secret`));
+    // MAX_CHECKED_KEYS (streamable-http.ts) is 10,000; one more goes in.
+    for (let i = 0; i <= 10_000; i += 1) {
+      const res = await handleStreamableHttp(
+        post(ping, { Authorization: `Bearer key_${i}:secret` }),
+        opts,
+      );
+      expect(res.status).toBe(200);
+    }
+    expect(shared.checkedKeys.size).toBe(10_000);
+    expect(shared.checkedKeys.has(identity(0))).toBe(false);
+    expect(shared.checkedKeys.has(identity(1))).toBe(true);
+    expect(shared.checkedKeys.has(identity(10_000))).toBe(true);
+  }, 60_000);
+});
+
+/** A body the test sends piece by piece, as a slow or chunked client does. */
+function streamedBody() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  return {
+    stream,
+    send: (text: string) => controller.enqueue(new TextEncoder().encode(text)),
+    end: () => controller.close(),
+    fail: () => controller.error(new Error("connection reset")),
+  };
+}
+
+function streamedPost(
+  stream: ReadableStream<Uint8Array>,
+  headers: Record<string, string> = {},
+  signal?: AbortSignal,
+): Request {
+  return new Request(ENDPOINT, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${KEY}`,
+      ...headers,
+    },
+    body: stream,
+    duplex: "half",
+    signal,
+  } as RequestInit);
+}
+
+describe("the body budget", () => {
+  const ping = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
+  /** The opening of a ping whose `pad` is still being sent, `bytes` long. */
+  const padded = (bytes: number) => {
+    const head = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"';
+    return head + "x".repeat(bytes - head.length);
+  };
+  const padEnd = '"}}';
+
+  function budgetOptions(
+    shared: RemoteSharedState,
+    extra: Partial<StreamableHttpOptions> = {},
+  ): StreamableHttpOptions {
+    return {
+      baseUrl: "https://api.invalid",
+      shared,
+      http: keyOnlyHttp(),
+      bodyBudgetBytes: 1_000,
+      ...extra,
+    };
+  }
+
+  async function expectBusy(res: Response) {
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe(
+      String(BODY_BUDGET_RETRY_AFTER_S),
+    );
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000 },
+    });
+  }
+
+  it("refuses a declared body that would pass the budget, without reading it", async () => {
+    const shared = createRemoteSharedState();
+    const opts = budgetOptions(shared);
+    const first = streamedBody();
+    const pending = handleStreamableHttp(
+      streamedPost(first.stream, { "Content-Length": "600" }),
+      opts,
+    );
+    // Reserved as declared, before a byte has arrived.
+    await until(() => shared.readingBodyBytes === 600);
+
+    const second = streamedBody();
+    await expectBusy(
+      await handleStreamableHttp(
+        streamedPost(second.stream, { "Content-Length": "600" }),
+        opts,
+      ),
+    );
+
+    first.send(ping);
+    first.end();
+    expect((await pending).status).toBe(200);
+    expect(shared.readingBodyBytes).toBe(0);
+
+    // Released, the budget takes the same body again.
+    const third = streamedBody();
+    third.send(ping);
+    third.end();
+    const res = await handleStreamableHttp(
+      streamedPost(third.stream, { "Content-Length": "600" }),
+      opts,
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("counts a chunked body as its bytes arrive", async () => {
+    const shared = createRemoteSharedState();
+    const opts = budgetOptions(shared);
+    const first = streamedBody();
+    const pending = handleStreamableHttp(streamedPost(first.stream), opts);
+    first.send(padded(700));
+    await until(() => shared.readingBodyBytes === 700);
+
+    const second = streamedBody();
+    second.send(padded(400));
+    await expectBusy(
+      await handleStreamableHttp(streamedPost(second.stream), opts),
+    );
+    expect(shared.readingBodyBytes).toBe(700);
+
+    first.send(padEnd);
+    first.end();
+    expect((await pending).status).toBe(200);
+    expect(shared.readingBodyBytes).toBe(0);
+  });
+
+  it("trips the default budget only past 256 MiB of bodies at once", async () => {
+    expect(BODY_BUDGET_BYTES).toBe(256 * 1024 * 1024);
+    const shared = createRemoteSharedState();
+    const opts = budgetOptions(shared, { bodyBudgetBytes: undefined });
+    // 17 bodies at the per-request cap fit; an 18th would not.
+    const bodies = Array.from({ length: 17 }, () => streamedBody());
+    const pending = bodies.map((b) =>
+      handleStreamableHttp(
+        streamedPost(b.stream, { "Content-Length": String(MAX_BODY_BYTES) }),
+        opts,
+      ),
+    );
+    await until(() => shared.readingBodyBytes === 17 * MAX_BODY_BYTES);
+    await expectBusy(
+      await handleStreamableHttp(
+        streamedPost(streamedBody().stream, {
+          "Content-Length": String(MAX_BODY_BYTES),
+        }),
+        opts,
+      ),
+    );
+    for (const b of bodies) {
+      b.send(ping);
+      b.end();
+    }
+    for (const res of await Promise.all(pending)) expect(res.status).toBe(200);
+    expect(shared.readingBodyBytes).toBe(0);
+  });
+
+  it("hands the reservation back when the caller hangs up mid-body", async () => {
+    const shared = createRemoteSharedState();
+    const http = keyOnlyHttp();
+    const opts = budgetOptions(shared, { http });
+    for (const headers of [{ "Content-Length": "600" }, {}]) {
+      const body = streamedBody();
+      const controller = new AbortController();
+      const pending = handleStreamableHttp(
+        streamedPost(body.stream, headers, controller.signal),
+        opts,
+      );
+      body.send(padded(100));
+      await until(() => (shared.readingBodyBytes ?? 0) > 0);
+      controller.abort();
+      await pending;
+      expect(shared.readingBodyBytes).toBe(0);
+    }
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it("hands it back when the body fails mid-read, or passes the per-request cap", async () => {
+    const shared = createRemoteSharedState();
+    const opts = budgetOptions(shared, { maxBodyBytes: 500 });
+
+    const failing = streamedBody();
+    const failed = handleStreamableHttp(streamedPost(failing.stream), opts);
+    failing.send(padded(100));
+    await until(() => shared.readingBodyBytes === 100);
+    failing.fail();
+    const res = await failed;
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: { code: number } }).error.code).toBe(
+      -32700,
+    );
+    expect(shared.readingBodyBytes).toBe(0);
+
+    const large = streamedBody();
+    const refused = handleStreamableHttp(streamedPost(large.stream), opts);
+    large.send(padded(400));
+    await until(() => shared.readingBodyBytes === 400);
+    large.send("x".repeat(200));
+    expect((await refused).status).toBe(413);
+    expect(shared.readingBodyBytes).toBe(0);
+  });
+
+  it("leaves the per-request cap and normal traffic as they were", async () => {
+    const shared = createRemoteSharedState();
+    const opts: StreamableHttpOptions = {
+      baseUrl: "https://api.invalid",
+      shared,
+      http: keyOnlyHttp(),
+    };
+    expect(MAX_BODY_BYTES).toBe(15 * 1024 * 1024);
+    // Past the per-request cap is still 413, never 503.
+    const over = await handleStreamableHttp(
+      streamedPost(streamedBody().stream, {
+        "Content-Length": String(MAX_BODY_BYTES + 1),
+      }),
+      opts,
+    );
+    expect(over.status).toBe(413);
+
+    const list = {
+      jsonrpc: "2.0",
+      method: "tools/list",
+      params: { pad: "x".repeat(100_000) },
+    };
+    const answers = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        handleStreamableHttp(post({ ...list, id: i }), opts),
+      ),
+    );
+    for (const res of answers) expect(res.status).toBe(200);
+    expect(shared.readingBodyBytes).toBe(0);
+  });
+
+  it("counts from zero in a shared state built without the field, as 0.8.0 built it", async () => {
+    const shared = createRemoteSharedState();
+    delete shared.readingBodyBytes;
+    const opts = budgetOptions(shared);
+    const first = streamedBody();
+    const pending = handleStreamableHttp(
+      streamedPost(first.stream, { "Content-Length": "600" }),
+      opts,
+    );
+    await until(() => shared.readingBodyBytes === 600);
+
+    await expectBusy(
+      await handleStreamableHttp(
+        streamedPost(streamedBody().stream, { "Content-Length": "600" }),
+        opts,
+      ),
+    );
+
+    first.send(ping);
+    first.end();
+    expect((await pending).status).toBe(200);
+    expect(shared.readingBodyBytes).toBe(0);
   });
 });

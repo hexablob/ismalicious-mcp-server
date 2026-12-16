@@ -109,6 +109,36 @@ describe("defaultHttpClient", () => {
     expect(init.body).toBe('{"content":"x"}');
   });
 
+  it("sends PATCH with a JSON body, the key and the tool name", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(200, '{"id":"a1","status":"RESOLVED"}'),
+    ) as unknown as typeof fetch;
+    const client = defaultHttpClient({
+      baseUrl: "https://x/api",
+      apiKeyHeader: "abc",
+      fetchImpl,
+    });
+    const res = await client
+      .withTool("ack_alert")
+      .patch("/alerts/a1", { status: "RESOLVED" });
+    const [url, init] = (
+      fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }
+    ).mock.calls[0];
+    expect(url).toBe("https://x/api/alerts/a1");
+    expect(init.method).toBe("PATCH");
+    expect(init.body).toBe('{"status":"RESOLVED"}');
+    const headers = init.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["X-API-KEY"]).toBe("abc");
+    expect(headers["X-Ismalicious-Tool"]).toBe("ack_alert");
+    expect(res.json).toEqual({ id: "a1", status: "RESOLVED" });
+    await client.patch("/alerts/a2", { status: "OPEN" });
+    expect(
+      (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } })
+        .mock.calls[1][1].method,
+    ).toBe("PATCH");
+  });
+
   it("parses JSON bodies, quota headers, and flags non-JSON bodies", async () => {
     let n = 0;
     const fetchImpl = vi.fn(async () =>

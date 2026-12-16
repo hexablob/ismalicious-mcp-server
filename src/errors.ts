@@ -98,6 +98,15 @@ function bodyMessage(json: unknown, fallback: string): string {
     const o = json as Record<string, unknown>;
     if (typeof o.message === "string" && o.message) return o.message;
     if (typeof o.error === "string" && o.error) return o.error;
+    // `POST /bulk/check` refuses an over-limit or empty batch with only
+    // `errors[]` (the plan-limit sentence): without this the agent got the
+    // generic fallback and could not tell it should split the batch.
+    if (Array.isArray(o.errors)) {
+      const first = o.errors.find(
+        (e): e is string => typeof e === "string" && e.length > 0,
+      );
+      if (first) return first;
+    }
   }
   return fallback;
 }
@@ -260,7 +269,7 @@ export function upgradeFrom429(json: unknown): UpgradeBlock | undefined {
 
 const ENTERPRISE_QUOTE_URL =
   "https://ismalicious.com/resources/contact?usage=enterprise&source=mcp";
-const ACCOUNT_URL = "https://ismalicious.com/app/account";
+export const ACCOUNT_URL = "https://ismalicious.com/app/account";
 
 function grouped(n: number): string {
   return n.toLocaleString("en-US");

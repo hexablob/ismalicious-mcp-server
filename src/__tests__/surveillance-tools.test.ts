@@ -205,6 +205,56 @@ describe("watch_domain", () => {
       fixedVersion: "8.3.36",
       url: "https://ismalicious.com/app/surveillance?finding=xfnd_1",
     });
+    // No source behind these findings asks for a notice.
+    expect(body).not.toHaveProperty("notices");
+    expect(body.findings.top[0]).not.toHaveProperty("notices");
+  });
+
+  it("passes VulnCheck's notice on, once, with the findings that rest on it", async () => {
+    const notice = {
+      source: "vulncheck",
+      matchSource: "VULNCHECK",
+      name: "VulnCheck",
+      text: "This product uses data from VulnCheck (https://vulncheck.com).",
+      url: "https://vulncheck.com/",
+      termsUrl: "https://vulncheck.com/terms",
+    };
+    // Twelve findings: the eleventh and twelfth fall outside the ten listed.
+    const findings = Array.from({ length: 12 }, (_, i) => ({
+      id: `xfnd_${i}`,
+      cveId: `CVE-2026-${1000 + i}`,
+      priority: "P3",
+      status: "OPEN",
+      components: [],
+      notices: i >= 10 ? [notice] : [],
+    }));
+    const http = stubHttp({
+      post: vi.fn(async () => response(201, { ...CREATED, findings })),
+    });
+    const res = await make(http).handle(
+      call("watch_domain", { domain: "shop.example.com" }),
+    );
+    const body = parsed<{
+      notices?: string[];
+      findings: { top: Array<Record<string, unknown>> };
+    }>(res);
+    expect(body.notices).toEqual([notice.text]);
+    expect(body.findings.top).toHaveLength(10);
+
+    const acked = stubHttp({
+      post: vi.fn(async () =>
+        response(200, {
+          updated: 1,
+          findings: [{ ...findings[11], notices: [notice, notice] }],
+        }),
+      ),
+    });
+    const ack = await make(acked).handle(
+      call("ack_finding", { findingId: "xfnd_11", status: "ACKNOWLEDGED" }),
+    );
+    expect(parsed(ack)).toMatchObject({
+      finding: { id: "xfnd_11", notices: [notice.text] },
+    });
   });
 
   it("explains the source quota, and reads an existing domain as success", async () => {
@@ -261,6 +311,22 @@ describe("watch_domain", () => {
 });
 
 describe("watch_dependencies", () => {
+  it("marks uploads as non-idempotent because repeating one creates a source", async () => {
+    const list = await make().handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+    });
+    const tool = (
+      list?.result as { tools: Array<{ name: string; annotations: unknown }> }
+    ).tools.find((t) => t.name === "watch_dependencies");
+    expect(tool?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    });
+  });
+
   it("sends the lockfile text with dev dependencies left out by default", async () => {
     const http = stubHttp({ post: vi.fn(async () => response(201, CREATED)) });
     const content = '{"name":"shop","lockfileVersion":3,"packages":{}}';

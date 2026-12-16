@@ -4,8 +4,10 @@
  * `POST /api/keys/instant` mints a FREE key for an email address and mails a
  * claim link. The pair is used for the rest of this session and returned so
  * the operator can persist it in the MCP client config. It is issued once per
- * IP per day on this channel (the web keeps its own bucket), on purpose, and
- * without CAPTCHA to start with.
+ * IP per day on this channel, on purpose, and without CAPTCHA to start with.
+ * Since 2026-10-27 that issuance also spends the web/curl bucket of the same
+ * IP (three a day), so a 429 here can mean keys were minted from that IP by
+ * curl, not by this tool: {@link issuanceRefusalOf} tells the two apart.
  */
 
 import { invalidParams } from "../errors.js";
@@ -16,15 +18,42 @@ import { fail, ok, type ToolDefinition } from "./types.js";
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * The issuance limiter's own 429 (`/api/keys/instant`, MCP and web buckets):
- * the only refusal that means this address was already issued a key today.
- * Any other 429 on the way keeps the generic envelope — telling an agent to
- * "use the key already issued" when none was is a dead end.
+ * Which per-IP issuance limit of `/api/keys/instant` a 429 comes from:
+ * - `channel`, the MCP bucket (one a day): the only refusal that means this
+ *   channel already issued a key to this IP today;
+ * - `shared_ip`, the bucket web, curl and this tool all spend (three a day):
+ *   keys were minted from this IP, maybe none of them through this tool.
  */
-const ISSUANCE_REFUSAL = /^(One API key per address per day|Too many API keys)/;
+export type IssuanceRefusal = "channel" | "shared_ip";
 
-export function isIssuanceRefusal(message: string | undefined): boolean {
-  return ISSUANCE_REFUSAL.test(message ?? "");
+/** The limit of each, as the route enforces it. */
+const ISSUANCE_LIMIT: Record<IssuanceRefusal, number> = {
+  channel: 1,
+  shared_ip: 3,
+};
+
+const ISSUANCE_HINT: Record<IssuanceRefusal, string> = {
+  channel:
+    "One key per IP address per day on this channel. Use the key already issued, or create one at https://ismalicious.com/app/account.",
+  shared_ip:
+    "This IP address has used its shared allowance of three keys a day (web, curl and this tool together); no key was issued on this channel. Retry after the wait the message gives, or create an account at https://ismalicious.com/auth/register.",
+};
+
+/**
+ * The issuance limit a 429 message comes from, or null for any other 429
+ * (the mailbox, the fleet-wide daily cap, the burst), which keeps the generic
+ * envelope: telling an agent to "use the key already issued" when none was is
+ * a dead end.
+ */
+export function issuanceRefusalOf(
+  message: string | undefined,
+): IssuanceRefusal | null {
+  const text = message ?? "";
+  if (text.startsWith("One API key per address per day")) return "channel";
+  if (text.startsWith("Too many API keys requested from this address")) {
+    return "shared_ip";
+  }
+  return null;
 }
 
 export const bootstrapKey: ToolDefinition = {
@@ -74,14 +103,15 @@ export const bootstrapKey: ToolDefinition = {
     );
     if (!fetched.ok) {
       const err = fetched.error;
-      if (err.status === 429 && isIssuanceRefusal(err.message)) {
+      const refusal =
+        err.status === 429 ? issuanceRefusalOf(err.message) : null;
+      if (refusal) {
         err.quota = {
           ...(err.quota ?? { kind: "issuance" }),
           kind: "issuance",
-          limit: 1,
+          limit: ISSUANCE_LIMIT[refusal],
         };
-        err.hint =
-          "One key per IP address per day on this channel. Use the key already issued, or create one at https://ismalicious.com/app/account.";
+        err.hint = ISSUANCE_HINT[refusal];
       } else if (err.status === 409) {
         err.hint =
           "This email already has an account or a key. Read the key from https://ismalicious.com/app/account (log in or reset the password) and set ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET.";

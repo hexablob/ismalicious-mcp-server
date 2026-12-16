@@ -23,15 +23,26 @@ type Enrichment = (typeof ENRICHMENT)[number];
  * Every value a row's `recommendedAction` takes: the Data Trust ladder
  * (`data_trust.rs::recommended_action`) for IP/domain/URL/hash rows, and
  * `unverified` for an email address or phone number nothing is known about.
+ * The ladder's last rung, `allow`, is relayed as `unverified`: it is where a
+ * not-listed indicator lands, and the site writes no advised action there
+ * (`shownActionOf`, DESIGN §3.14) — owner decision D-03, 2026-11-20.
  */
 export const BULK_ACTIONS = [
   "block",
   "escalate",
   "review",
   "monitor",
-  "allow",
   "unverified",
 ] as const;
+
+/**
+ * The row's advised action as this tool relays it: the API's own, except
+ * `allow`, which reads `unverified` (above). A row without one is `review`.
+ */
+function relayedAction(value: unknown): string {
+  if (typeof value !== "string") return "review";
+  return value === "allow" ? "unverified" : value;
+}
 
 interface BulkRow {
   entity?: unknown;
@@ -149,8 +160,7 @@ function projectRow(raw: unknown): Row {
     entity: typeof r.entity === "string" ? r.entity : String(r.entity ?? ""),
     type: typeof r.type === "string" ? r.type : "unknown",
     malicious: r.isMalicious === true,
-    recommendedAction:
-      typeof r.recommendedAction === "string" ? r.recommendedAction : "review",
+    recommendedAction: relayedAction(r.recommendedAction),
     sources: typeof r.sources === "number" ? r.sources : 0,
   };
   if (typeof r.riskScore === "number") row.riskScore = r.riskScore;
@@ -189,7 +199,7 @@ function unevaluatedRow(entity: string, kind: string, answered: unknown): Row {
     recommendedAction: "unverified",
     sources: 0,
     lookupStatus: "unknown",
-    error: `The API did not evaluate this ${NOUN[kind]} (it answered as ${typeof answered === "string" ? answered : "an untyped row"}): no verdict, which is not a clean one.`,
+    error: `The API did not evaluate this ${NOUN[kind]} (it answered as ${typeof answered === "string" ? answered : "an untyped row"}): no verdict either way, which is not a safety verdict.`,
   };
 }
 
@@ -211,6 +221,16 @@ function refusedRow(item: Extract<Classification, { ok: false }>): Row {
 }
 
 /**
+ * The index of the item each refused row was built from, so the cache can
+ * keep the row as that index (`cacheValue`) and `rebind` rebuild it. A row
+ * carries its input twice (entity, error), up to 2,048 characters each, and
+ * costs no request: a batch of 100 kept ~640 KiB in the shared cache, and
+ * 1,000 such batches filled it with nothing charged. A row `withInputs`
+ * replaced is not here, and is kept whole.
+ */
+const refusedRowIndex = new WeakMap<Row, number>();
+
+/**
  * Rows in input order: each item's API row (matched on the form the API
  * echoes), its refusal when it was never sent, then any API row no item
  * claimed. A row whose local type is email or phone and whose API type is
@@ -226,12 +246,14 @@ function mergeRows(items: Classification[], apiRows: unknown[]): Row[] {
   const claimed = new Set<Row>();
   const seen = new Set<string>();
   const out: Row[] = [];
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const key = `${item.ok ? "ok" : "refused"}:${rowKey(item.ok ? item.value : item.input)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     if (!item.ok) {
-      out.push(refusedRow(item));
+      const row = refusedRow(item);
+      refusedRowIndex.set(row, index);
+      out.push(row);
       continue;
     }
     const row = byKey.get(rowKey(item.value))?.find((r) => !claimed.has(r));
@@ -271,6 +293,58 @@ function withInputs(rows: unknown[], items: Classification[]): unknown[] {
   });
 }
 
+/** An item as the cache key holds it: the value sent, or `!` and the input. */
+function keyItem(item: Classification): string {
+  return item.ok ? item.value : `!${item.input}`;
+}
+
+/** The batch as the cache key holds it; the arguments when they do not parse. */
+function keyArgs(p: Parsed, args: Record<string, unknown>): unknown {
+  return p.ok
+    ? {
+        items: p.items.map(keyItem),
+        enrichment: p.enrichment,
+        country: p.country,
+      }
+    : args;
+}
+
+/**
+ * The refused row a key item stands for, rebuilt from the input it holds:
+ * typing is deterministic, and that input is all the row is made of.
+ */
+function refusedRowFor(key: unknown): Row | undefined {
+  if (typeof key !== "string" || !key.startsWith("!")) return undefined;
+  const item = tooShort(classifyIndicator(key.slice(1)));
+  return item.ok ? undefined : refusedRow(item);
+}
+
+/**
+ * The rows the cache kept as indexes, rebuilt for the call being answered.
+ * It shares the key they were stored under, so item `i` of that key holds
+ * the input the row was built from. When the call's own item `i` is refused
+ * it is that input, typed already; otherwise (a value sent that the key
+ * spells the same way, `!@example.com` and `@example.com`, or arguments that
+ * do not parse) the input is typed again from the key.
+ */
+function restoredRows(
+  rows: unknown[],
+  p: Parsed,
+  args: Record<string, unknown>,
+): unknown[] {
+  if (!rows.some((row) => typeof row === "number")) return rows;
+  const keyed = keyArgs(p, args);
+  const keys = isRecord(keyed) && Array.isArray(keyed.items) ? keyed.items : [];
+  return rows.map((row) => {
+    if (typeof row !== "number") return row;
+    const item = p.ok ? p.items[row] : undefined;
+    const rebuilt =
+      item && !item.ok ? refusedRow(item) : refusedRowFor(keys[row]);
+    // Never undefined under the key the row was stored with.
+    return rebuilt ?? row;
+  });
+}
+
 function countPending(rows: unknown[]): number {
   return rows.filter(
     (r) => isRecord(r) && Array.isArray(r.pending) && r.pending.length > 0,
@@ -280,7 +354,7 @@ function countPending(rows: unknown[]): number {
 export const checkIndicators: ToolDefinition = {
   name: "check_indicators",
   title: "Check indicators in bulk",
-  description: `Reputation of up to ${CHECK_INDICATORS_MAX} indicators in one call, for triaging a list rather than one alert: IPs, domains, URLs, file hashes (${SUPPORTED_HASHES}), email addresses and phone numbers, mixed freely; defanged input is accepted. Each row: malicious, recommendedAction (${BULK_ACTIONS.join(", ")}; unverified means nothing is known either way, and an email address or phone number is never allow), risk 0-100 with level, the number of threat blocklists citing it, categories, lookupStatus, and \`infrastructure\` (cloud, cdn, tor-exit…) when the entity is known as such. A row with \`pending\` (e.g. ["circl"] for a hash whose lookup outlasted the API's deadline) is not settled: re-check it once, after a few seconds. A URL row is judged on its host. BILLING: every unique indicator the API receives charges one request of the monthly quota — unique after trimming and lowercasing, and including rows the API cannot type, which come back with an error. Exact duplicates are free; entries under 3 characters, SHA-512, TLSH and ssdeep, and input that is none of the six kinds (an address or a number in a shape the API cannot read, a number written with letters, a host that is not a dotted domain name) are refused here with a per-row error, never sent and never charged. Plans cap the batch below the tool ceiling (Free 10, Basic 50, Pro 100); over the cap the API refuses the whole batch. Use check_indicator for the full picture of one indicator.`,
+  description: `Reputation of up to ${CHECK_INDICATORS_MAX} indicators in one call, for triaging a list rather than one alert: IPs, domains, URLs, file hashes (${SUPPORTED_HASHES}), email addresses and phone numbers, mixed freely; defanged input is accepted. Each row: malicious, recommendedAction (${BULK_ACTIONS.join(", ")}; unverified means no evidence to act on — not listed by any threat source, below every risk threshold, or unknown — and is never a safety verdict; no row is ever allow), risk 0-100 with level, the number of threat blocklists citing it, categories, lookupStatus, and \`infrastructure\` (cloud, cdn, tor-exit…) when the entity is known as such. A row with \`pending\` (e.g. ["circl"] for a hash whose lookup outlasted the API's deadline) is not settled: re-check it once, after a few seconds. A URL row is judged on its host. BILLING: every unique indicator the API receives charges one request of the monthly quota — unique after trimming and lowercasing, and including rows the API cannot type, which come back with an error. Exact duplicates are free; entries under 3 characters, SHA-512, TLSH and ssdeep, and input that is none of the six kinds (an address or a number in a shape the API cannot read, a number written with letters, a host that is not a dotted domain name) are refused here with a per-row error, never sent and never charged. Plans cap the batch below the tool ceiling (Free 10, Basic 50, Pro 100); over the cap the API refuses the whole batch. Use check_indicator for the full picture of one indicator.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -328,20 +402,21 @@ export const checkIndicators: ToolDefinition = {
   },
   cacheTtlSec: 60,
   rebind: (value, args) => {
+    if (!isRecord(value) || !Array.isArray(value.results)) return value;
     const p = parse(args);
-    if (!p.ok || !isRecord(value) || !Array.isArray(value.results))
-      return value;
-    return { ...value, results: withInputs(value.results, p.items) };
+    const results = restoredRows(value.results, p, args);
+    if (!p.ok) return results === value.results ? value : { ...value, results };
+    return { ...value, results: withInputs(results, p.items) };
   },
-  cacheArgs: (args) => {
-    const p = parse(args);
-    return p.ok
-      ? {
-          items: p.items.map((c) => (c.ok ? c.value : `!${c.input}`)),
-          enrichment: p.enrichment,
-          country: p.country,
-        }
-      : args;
+  cacheArgs: (args) => keyArgs(parse(args), args),
+  cacheValue: (value) => {
+    if (!isRecord(value) || !Array.isArray(value.results)) return value;
+    return {
+      ...value,
+      results: value.results.map((row) =>
+        isRecord(row) ? (refusedRowIndex.get(row) ?? row) : row,
+      ),
+    };
   },
   async call(args, ctx) {
     const parsed = parse(args);

@@ -27,7 +27,7 @@ export const watchDependencies: ToolDefinition = {
   name: "watch_dependencies",
   title: "Watch a project's dependencies for vulnerabilities",
   description:
-    "Start vulnerability monitoring of a project from the text of its lockfile or SBOM: package-lock.json, composer.lock, requirements.txt, Gemfile.lock, Cargo.lock or a CycloneDX JSON SBOM (format detected when omitted). Each dependency is matched by version against OSV and NVD ranges; development dependencies are left out unless includeDev is true. Returns the source, the dependencies read (direct and transitive) and the findings already open, with priority and the version that fixes each. Uses one watched source of the plan; sending the same project name again replaces its file. Pass the file's content, not a path (at most 5 MiB).",
+    "Start vulnerability monitoring of a project from the text of its lockfile or SBOM: package-lock.json, composer.lock, requirements.txt, Gemfile.lock, Cargo.lock or a CycloneDX JSON SBOM (format detected when omitted). Each dependency is matched by version against OSV and NVD ranges; development dependencies are left out unless includeDev is true. Returns the source, the dependencies read (direct and transitive) and the findings already open, with priority and the version that fixes each. Each call creates a new watched source and uses one unit of the plan's source quota, even under a project name already watched: do not call it again to update a project; its file is re-uploaded at https://ismalicious.com/app/surveillance/stack. Pass the file's content, not a path (at most 5 MiB).",
   inputSchema: {
     type: "object",
     properties: {
@@ -55,7 +55,12 @@ export const watchDependencies: ToolDefinition = {
     required: ["content", "name"],
     additionalProperties: false,
   },
-  annotations: WATCH_TOOL,
+  // A repeated lockfile upload creates another source, unlike a domain re-add:
+  // Rust looks up an existing source on the DOMAIN arm only, and nothing is
+  // unique on a lockfile's name. The description says so, because an agent
+  // told that a re-send replaces the file would pile up duplicates, each one
+  // a quota unit, with the old versions still alerting.
+  annotations: { ...WATCH_TOOL, idempotentHint: false },
   requiresKey: true,
   timeoutMs: 45_000,
   maxResultBytes: 8_192,

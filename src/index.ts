@@ -11,6 +11,8 @@
  *   ISMALICIOUS_WEB_BASE          — optional, base for bootstrap_key (a Next.js-only
  *                                   route); defaults to ISMALICIOUS_API_BASE unless
  *                                   that is the Rust host, else https://ismalicious.com/api
+ *   (list_alerts and ack_alert go to https://api.ismalicious.com while
+ *    ISMALICIOUS_API_BASE is the default: Next serves /alerts to a session only)
  *   ISMALICIOUS_TIMEOUT_MS        — optional, replaces every tool's timeout
  *   ISMALICIOUS_TIMEOUT_<TOOL>_MS — optional, one tool's timeout; wins over the above
  *   ISMALICIOUS_CACHE_TTL_S       — optional, 0 turns the result cache off, N caps TTLs
@@ -46,7 +48,7 @@ function resolveApiKeyHeader(): string | null {
   if (!key || !secret) {
     log(
       "no ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET; starting in bootstrap mode " +
-        "(only bootstrap_key is available). Keys: https://ismalicious.com/app/account",
+        "(only the tools that need no key, bootstrap_key among them, are available). Keys: https://ismalicious.com/app/account",
     );
     return null;
   }
@@ -59,10 +61,11 @@ function write(message: unknown): void {
 
 function main(): void {
   const env = process.env;
-  const { apiBase, webBase } = resolveBases(env);
+  const { apiBase, webBase, rustBase } = resolveBases(env);
   const server = createServer({
     baseUrl: apiBase,
     webBaseUrl: webBase,
+    rustBaseUrl: rustBase,
     apiKeyHeader: resolveApiKeyHeader(),
     timeoutOverrideMs: resolveTimeoutOverride(env, log),
     toolTimeoutsMs: resolveToolTimeouts(env, MCP_TOOLS, log),

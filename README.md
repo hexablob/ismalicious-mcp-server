@@ -4,8 +4,12 @@ A zero-dependency [Model Context Protocol](https://modelcontextprotocol.io)
 server that gives an AI agent isMalicious threat intelligence: reputation
 verdicts for IP addresses, domains, URLs, file hashes, email addresses and
 phone numbers, the CVE catalog, the isinjected gate that scans untrusted
-content for prompt injection before the agent acts on it, and a scanner that
-reads one whole email message for phishing and malware.
+content for prompt injection before the agent acts on it, a scanner that
+reads one whole email message for phishing and malware, vulnerability
+monitoring, the account's alert inbox, a search of the YARA and Sigma
+rules isMalicious redistributes (Pro, Enterprise or a feed trial), and
+whether a package dependency is malicious or installed at a compromised
+release, one package or a whole lockfile at once.
 
 ## Install
 
@@ -24,9 +28,11 @@ reads one whole email message for phishing and malware.
 }
 ```
 
-Keys: <https://ismalicious.com/app/account>. Free keys exist. Without the two
-variables the server still starts, offering only `bootstrap_key`, which mints a
-free key from an email address and uses it for the session (see below).
+Keys:
+<https://ismalicious.com/app/account?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
+Free keys exist. Without the two variables the server still starts, offering
+only `bootstrap_key`, which mints a free key from an email address and uses it
+for the session (see below).
 
 Registry name: `com.ismalicious/mcp-server`
 (<https://registry.modelcontextprotocol.io/v0/servers?search=ismalicious>).
@@ -68,18 +74,28 @@ What differs from the local server:
   leaves your machine; over HTTP it would reach ours whole. Run the local
   server for it.
 - **No `bootstrap_key`.** Get a free key at
-  <https://ismalicious.com/app/account>.
+  <https://ismalicious.com/app/account?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
 - **Listing needs no key, calling does.** Without a key, `initialize`,
-  `tools/list` and `ping` answer (so directory crawlers see the tools) and
-  any tool call gets 401. A key that is sent is checked against
-  `GET /gate/quota`, which bills nothing, and a refused one gets 401 on any
-  request; an accepted one is not checked again for 5 minutes.
+  `tools/list`, `ping`, `resources/list` and `resources/templates/list`
+  answer (so directory crawlers see the tools) and any tool call gets 401.
+  A key that is sent is checked against `GET /gate/quota`, which charges no
+  request and no scan but counts once against the per-minute burst limit,
+  and a refused one gets 401 on any request. An accepted one is not
+  checked again for 5 minutes. That window only delays the endpoint's own
+  401: Rust authenticates every tool call, so a revoked key's calls are
+  refused as they reach it, and only results already cached for that key
+  can still be replayed until the window ends. When the check itself fails
+  (Rust answers 5xx, or does not answer within 5 s), the key is not
+  refused: the request is served, Rust judges each of its tool calls, and
+  the next request checks the key again.
 - **Stateless.** Each POST carries one JSON-RPC message (or a batch of up to
   10, run in order, with at most one `tools/call`), answered as
   `application/json`; no session, no SSE stream (`GET` answers 405). A
   request needs a string or number `id`: without one only `notifications/*`
   are handled, and anything else is dropped unanswered. Without a key, a body
-  is limited to 64 KiB. A `notifications/cancelled` arrives in another
+  is limited to 64 KiB. When the request bodies the server is reading at
+  once would pass 256 MiB, a request gets 503 with `Retry-After: 5`: send it
+  again then. A `notifications/cancelled` arrives in another
   request and cancels nothing; closing the connection cancels the call it
   carries. The `ismalicious://quota` resource reports the scan meter, never
   the request headers of earlier calls.
@@ -93,16 +109,21 @@ What differs from the local server:
   for the same key, so a repeat within its lifetime is still free. The
   environment variables below do not apply.
 
-Every lookup tool is read-only (`readOnlyHint: true`). For a gateway that only
-lets certified read-only tools run without confirmation, such as OpenSRE's MCP
-gateway, nine remote tools qualify: `scan_before_use`, `check_url`,
+Every lookup tool is read-only (`readOnlyHint: true`), and so are
+`list_alerts` and `detection_rules`. For a gateway that only lets certified
+read-only tools run without confirmation, such as OpenSRE's MCP gateway,
+eleven remote tools qualify: `scan_before_use`, `check_url`,
 `check_indicator`, `get_cve`, `recent_cves`, `search_indicators`,
-`check_indicators`, `scan_email`, `exploited_cves`. The three
-vulnerability-monitoring tools added in 0.8.0 change the account and say so
-(`readOnlyHint: false`, `destructiveHint: false`): `watch_domain` and
-`watch_dependencies` start watching a source (`idempotentHint: true`: adding
-it again returns the one already watched), `ack_finding` sets a finding's
-status.
+`check_indicators`, `scan_email`, `exploited_cves`, `list_alerts`,
+`detection_rules`. The three vulnerability-monitoring tools
+added in 0.8.0 change the account and say so (`readOnlyHint: false`,
+`destructiveHint: false`): `watch_domain` and `watch_dependencies` start
+watching a source, `ack_finding` sets a finding's status; so does
+`ack_alert`, which sets an alert's status. `watch_domain` is idempotent:
+adding a domain again returns the one already watched. `watch_dependencies`
+is not, whatever its `idempotentHint` says: each call creates a new lockfile
+source, so a retry after a timeout can use a second watched source, or get
+402 on Free.
 
 To serve it yourself, `@ismalicious/mcp-server/streamable-http` exports
 `handleStreamableHttp(request, options)` on web-standard `Request` and
@@ -110,22 +131,26 @@ To serve it yourself, `@ismalicious/mcp-server/streamable-http` exports
 
 ## Tools
 
-| Tool                      | What it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Cost                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `scan_before_use`         | Prompt-injection scan plus link reputation over a block of untrusted text. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 1 scan                                                                   |
-| `check_url`               | Reputation of one URL, domain or IP before fetching it. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 1 scan                                                                   |
-| `check_indicator`         | The one tool for any single indicator: IP, domain, URL, file hash (MD5, SHA-1, SHA-256), email address or phone number, defanged or not. `verdict` (malicious/suspicious/clean/unknown — never clean for an email address or phone number), a `headline` you can relay verbatim, `recommendedAction` (block/review/allow/unverified), risk 0-100, citing threat blocklists, up to three evidence `reasons`, `infrastructure` (cloud, CDN, Tor exit…), first/last seen, network, registration or file context. `fast` by default (no live DNS, WHOIS or OTX call; a cold hash may wait ~2.5 s on CIRCL). Under 4 KB. | 1 request                                                                |
-| `get_cve`                 | One CVE by id: description, CVSS, EPSS, CISA KEV status and due date, exploitation evidence where recorded (SSVC, Exploit-DB, Nuclei, MSRC), affected packages and fixed versions (OSV.dev), vendor advisories (CSAF), references. No recorded evidence is not proof of no exploitation. The only CVE path.                                                                                                                                                                                                                                                                                                         | 1 request                                                                |
-| `recent_cves`             | Latest CVEs, optional `severity`, at most 20.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 1 request                                                                |
-| `search_indicators`       | Domains the corpus lists that look like a brand or domain — typosquats, homoglyphs, other TLDs or hosts, phishing-word combinations — most dangerous first. `total_hits` counts the upstream sample; `truncated` is true when omission is known, null when unknown. Follow up with `check_indicators` for verdicts.                                                                                                                                                                                                                                                                                                 | 1 request on `api.ismalicious.com`; burst limit only on the default base |
-| `check_indicators`        | Up to 100 indicators of any of the six kinds in one call: per row `malicious`, `recommendedAction` (block/escalate/review/monitor/allow/unverified), risk, blocklist count, categories, `lookupStatus`, `infrastructure`. **Each unique indicator sent charges one request**, including rows the API cannot type; SHA-512, TLSH and ssdeep rows are refused locally and cost nothing. Plans cap the batch (Free 10, Basic 50, Pro 100).                                                                                                                                                                             | 1 request per indicator                                                  |
-| `check_password_exposure` | Whether a password, or its SHA-1 or NTLM hash, is in known breach dumps (Have I Been Pwned's Pwned Passwords) and how many times. A password is hashed locally; only the first 5 hex digits of the hash are sent.                                                                                                                                                                                                                                                                                                                                                                                                   | 1 request                                                                |
-| `scan_email`              | Scan one email message for phishing and malware: raw `eml` or parsed `message`. `verdict` (malicious/suspicious/clean/inconclusive), `recommendedAction` (quarantine/review/warn/deliver), risk 0-100, a `headline` to relay, the strongest `reasons`, `coverage.skipped`. `malicious` needs a listing in the dataset; `clean` needs your own system's DMARC pass and a sender domain the dataset knows as established; `deliver` never releases a message another engine held. From a raw message, attachments are also read for structure; it never runs an attachment or fetches a link.                         | 1 scan per message                                                       |
-| `exploited_cves`          | CVEs with attested exploitation in the last `days` (default 7): `confirmed` (CISA KEV, CISA SSVC active, or two independent catalogues) or `reported` (one), confirmed first, with severity, CVSS, EPSS, first and last evidence, KEV date, patch, sources and the indicators tagged with each this week (absent when unknown). Works without a key.                                                                                                                                                                                                                                                                | 1 request with a key; IP rate limit without                              |
-| `watch_domain`            | Start vulnerability monitoring of a public website: its headers, generator tag, versioned scripts and ports are read now and daily, each versioned component matched against CVEs. Returns the source, the components and the open findings with priority and fix.                                                                                                                                                                                                                                                                                                                                                  | 1 watched source of the plan                                             |
-| `watch_dependencies`      | Start vulnerability monitoring of a project from its lockfile or SBOM text (package-lock.json, composer.lock, requirements.txt, Gemfile.lock, Cargo.lock, CycloneDX JSON; at most 5 MiB). Dependencies matched by version against OSV and NVD ranges, dev dependencies left out by default.                                                                                                                                                                                                                                                                                                                         | 1 watched source of the plan                                             |
-| `ack_finding`             | Set one finding's status: `ACKNOWLEDGED`, `PATCHED`, `NOT_AFFECTED`, or `SNOOZED` until a date (90 days at most). It reopens by itself on KEV or reported exploitation.                                                                                                                                                                                                                                                                                                                                                                                                                                             | —                                                                        |
-| `bootstrap_key`           | Only without a configured key: mint a free key from an email, one per IP per day.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                                                        |
+| Tool                      | What it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Cost                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `scan_before_use`         | Prompt-injection scan plus link reputation over a block of untrusted text. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 1 scan                                                                   |
+| `check_url`               | Reputation of one URL, domain or IP before fetching it. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1 scan                                                                   |
+| `check_indicator`         | The one tool for any single indicator: IP, domain, URL, file hash (MD5, SHA-1, SHA-256), email address or phone number, defanged or not. `verdict` (malicious/suspicious/not_listed/unknown — never not_listed for an email address or phone number), a `headline` you can relay verbatim, `recommendedAction` (block/review/unverified, never allow), risk 0-100, citing threat blocklists, up to three evidence `reasons`, `infrastructure` (cloud, CDN, Tor exit…), `attribution` (the C2 framework, threat actor or ransomware group a source names, never part of the verdict), first/last seen, network, registration or file context. `fast` by default (no live DNS, WHOIS or OTX call; a cold hash may wait ~2.5 s on CIRCL). Under 4 KB.                                                                 | 1 request                                                                |
+| `get_cve`                 | One CVE by id: description, CVSS, EPSS, CISA KEV status and due date, exploitation evidence where recorded (SSVC, Exploit-DB, Nuclei, MSRC), affected packages and fixed versions (OSV.dev), vendor advisories (CSAF), external ids (GHSA, PYSEC, EUVD, USN…), references, and the attribution block (MITRE's CVE designation and licence, the NVD notice, the sources). Also takes an external id (GHSA, PYSEC, GO, EUVD, USN, RHSA…): one CVE comes back as its record, several as candidates. No recorded evidence is not proof of no exploitation. The only CVE path.                                                                                                                                                                                                                                          | 1 request                                                                |
+| `recent_cves`             | Latest CVEs, optional `severity`, at most 20, with the CVE and NVD notices once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 1 request                                                                |
+| `search_indicators`       | Domains the corpus lists that look like a brand or domain — typosquats, homoglyphs, other TLDs or hosts, phishing-word combinations — most dangerous first. `total_hits` counts the upstream sample; `truncated` is true when omission is known, null when unknown. Follow up with `check_indicators` for verdicts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 1 request on `api.ismalicious.com`; burst limit only on the default base |
+| `check_indicators`        | Up to 100 indicators of any of the six kinds in one call: per row `malicious`, `recommendedAction` (block/escalate/review/monitor/unverified; the API's `allow` is relayed as `unverified`), risk, blocklist count, categories, `lookupStatus`, `infrastructure`. **Each unique indicator sent charges one request**, including rows the API cannot type; SHA-512, TLSH and ssdeep rows are refused locally and cost nothing. Plans cap the batch (Free 10, Basic 50, Pro 100).                                                                                                                                                                                                                                                                                                                                    | 1 request per indicator                                                  |
+| `check_password_exposure` | Whether a password, or its SHA-1 or NTLM hash, is in known breach dumps (Have I Been Pwned's Pwned Passwords) and how many times. A password is hashed locally; only the first 5 hex digits of the hash are sent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1 request                                                                |
+| `scan_email`              | Scan one email message for phishing and malware: raw `eml` or parsed `message`. `verdict` (malicious/suspicious/clean/inconclusive), `recommendedAction` (quarantine/review/warn/deliver), risk 0-100, a `headline` to relay, the strongest `reasons`, `coverage.skipped`. `malicious` needs a listing in the dataset; `clean` needs your own system's DMARC pass and a sender domain the dataset knows as established; `deliver` never releases a message another engine held. From a raw message, attachments are also read for structure; it never runs an attachment or fetches a link.                                                                                                                                                                                                                        | 1 scan per message                                                       |
+| `exploited_cves`          | CVEs with attested exploitation in the last `days` (default 7): `confirmed` (CISA KEV, CISA SSVC active, or two independent catalogues) or `reported` (one); first attested in the window first, then seen again, confirmed first in each; with severity, CVSS, EPSS, first and last evidence, KEV date, patch, sources and the indicators tagged with each this week (absent when unknown). Works without a key.                                                                                                                                                                                                                                                                                                                                                                                                  | 1 request with a key; IP rate limit without                              |
+| `watch_domain`            | Start vulnerability monitoring of a public website: its headers, generator tag, versioned scripts and ports are read now and daily, each versioned component matched against CVEs. Returns the source, the components and the open findings with priority and fix.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 1 watched source of the plan                                             |
+| `watch_dependencies`      | Start vulnerability monitoring of a project from its lockfile or SBOM text (package-lock.json, composer.lock, requirements.txt, Gemfile.lock, Cargo.lock, CycloneDX JSON; at most 5 MiB). Dependencies matched by version against OSV and NVD ranges, dev dependencies left out by default.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 1 watched source of the plan                                             |
+| `ack_finding`             | Set one finding's status: `ACKNOWLEDGED`, `PATCHED`, `NOT_AFFECTED`, or `SNOOZED` until a date (90 days at most). It reopens by itself on KEV or reported exploitation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | —                                                                        |
+| `list_alerts`             | One page of the alert inbox, `OPEN` and `ACKNOWLEDGED` by default, most recent activity first; filters `status`, `severity`, `eventType`, `entityType`, `search`; `limit` 1-50 (default 20), `offset`. Per alert: id, type, severity, status, entity, title, description (300 characters at most), source, confidence, dates; a CVE alert (`cve.finding`) adds `findingId`, `cveId` and `priority`. `hasMore` says another page follows at `offset + returned`. With an organization key, the inbox is the organization owner's.                                                                                                                                                                                                                                                                                   | — (burst limit only)                                                     |
+| `ack_alert`               | Set one alert's status: `ACKNOWLEDGED`, `RESOLVED` or `OPEN` again. A CVE alert follows its finding for the whole organization (`RESOLVED` marks it patched, `ACKNOWLEDGED` acknowledges it, `OPEN` reopens it); the answer names it under `finding`. An alert outside the inbox reads as not found.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | — (burst limit only)                                                     |
+| `detection_rules`         | Search the YARA and Sigma rules isMalicious redistributes, by `query` (name or description), `attack` (ATT&CK technique, sub-techniques included), `cve`, `source`, Sigma `minLevel` or YARA `minScore`; `limit` 1-20 (default 10), `cursor`. Each row: id, name, source, author, `license`, Sigma level or YARA score, techniques, CVEs, last change. With `id`: one rule with its description, source (path, ref, URL), version and text (`content`) up to 12,000 bytes; a longer text is never cut but left out (`contentOmitted`, `contentBytes`, and the REST URL that returns it). Every answer says `untrusted: true`: rule text is third-party content. Pro, Enterprise or a running feed trial.                                                                                                           | — (burst limit only)                                                     |
+| `check_package`           | Whether a dependency is listed as malicious, or the release installed as a compromised release of a legitimate package (the supply-chain worm waves): npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Packagist, Hex, GitHub Actions, VS Code and browser extensions. `name` with `version` and `registry`, or `packages` with up to 1,000 (`{ name, version?, registry? }` or `name@version`). `verdict`: `malicious` (every release), `compromised-release`, `compromised-other-release` (listed releases, not this one), `not-listed`, or `no-verdict` with `reason` `held`, `stale` or `reviewed`; neither of the last two is a safety verdict. The answer of the package's page on ismalicious.com, which it links. A batch lists every package that is not `not-listed`, worst first, and counts the rest. | 1 request per distinct package                                           |
+| `bootstrap_key`           | Only without a configured key: mint a free key from an email, one per IP per day.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | —                                                                        |
 
 The default search API reads a bare keyword as its `.com` (`paypal` →
 `paypal.com`) and returns at most 500 listed lookalikes. `limit` only reduces
@@ -135,7 +160,8 @@ exists.
 The MCP result labels `total_hits_scope` as `upstream_sample`. Legacy or custom
 API responses without completeness metadata produce `truncated: null`.
 
-Scans and requests are two meters: <https://ismalicious.com/api-docs>.
+Scans and requests are two meters:
+<https://ismalicious.com/api-docs?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
 
 ### Indicator types
 
@@ -184,8 +210,8 @@ or more are refused before any request (`invalid_params`; in a batch, a row
 with an `error`, not sent and not charged): the API indexes MD5, SHA-1 and
 SHA-256 only.
 
-An email address or a phone number is never `clean`. The API's email and
-phone sources are a few feeds, so not being in them is `unknown` /
+An email address or a phone number is never `not_listed`. The API's email
+and phone sources are a few feeds, so not being in them is `unknown` /
 `unverified`, not evidence of safety. Its verdict comes from the address or
 number's own listings and, for an email address, the sender domain. A listing
 makes it malicious when its source's confidence is 70 or more, or when two
@@ -199,7 +225,22 @@ whose null MX says it accepts no mail makes it suspicious. Everything is read
 from the API's dataset and cached DNS: `mx` is `false` only for a null MX,
 and `null` when no DNS answer is cached or the cached one lists no MX. An API server
 that predates email and phone support answers them as domains; the result is
-then `unknown` / `unverified` with a `note`, never `clean` / `allow`.
+then `unknown` / `unverified` with a `note`, never the `not_listed` of a
+domain miss.
+
+`not_listed` is what the site writes « Not listed »: the dataset holds the
+IP, domain, URL or hash, and no threat source lists it (a file NIST's NSRL
+knows included: that says what the file is, not that it is harmless). The
+risk band stays in `risk.level`: where it is above the lowest one, the site
+writes the band instead (a medium risk with no listing reads « Medium
+risk »), and the verdict is still `not_listed`.
+`unknown` means no data, or a hash no source has seen. Both advise
+`unverified`: nothing to act on either way, never a safety verdict.
+`check_indicator` and `check_indicators` never answer `allow`; until 0.9.0,
+`not_listed` read `clean` / `allow`. `check_url` and `scan_before_use` relay
+the gate's answer as it is: its `block | warn | allow` decision, where `allow`
+means no objection, not safe, and its link verdict, where `clean` means below
+the risk thresholds.
 
 ### `check_indicator` example
 
@@ -246,9 +287,9 @@ when there are none:
 {
   "indicator": "13.107.6.152",
   "type": "ip",
-  "verdict": "clean",
-  "headline": "13.107.6.152 is not listed by any threat source; known infrastructure: cloud, saas; risk 12/100.",
-  "recommendedAction": "allow",
+  "verdict": "not_listed",
+  "headline": "13.107.6.152 is not listed by any threat source; known infrastructure: cloud, saas; risk 12/100; not being listed is not evidence of safety.",
+  "recommendedAction": "unverified",
   "malicious": false,
   "risk": { "score": 12, "level": "low" },
   "blocklist": { "hits": 0, "listed": false, "sources": [] },
@@ -518,6 +559,172 @@ attachment is its digests and its name, and `coverage.skipped` says so. A
 message over 10 MiB is refused (send `message` with the attachments' digests
 instead). Each message costs one scan of the scan meter, not a request.
 
+### Alert inbox example
+
+`list_alerts` with `{ "severity": ["critical", "high"], "limit": 2 }` sends
+`GET /alerts` with `severity=critical,high`, `limit=2` and `offset=0`, and
+answers:
+
+```json
+{
+  "statuses": ["OPEN", "ACKNOWLEDGED"],
+  "returned": 2,
+  "offset": 0,
+  "hasMore": true,
+  "alerts": [
+    {
+      "id": "clx0leak0000000000000001",
+      "eventType": "threat.detected",
+      "severity": "high",
+      "status": "OPEN",
+      "entity": { "type": "domain", "value": "acme.example" },
+      "title": "Named on a ransomware leak site: acme.example",
+      "description": "…",
+      "source": "ransomware-leak-site",
+      "confidence": 80,
+      "createdAt": "2026-11-07T10:00:00Z",
+      "lastSeenAt": "2026-11-07T11:00:00Z"
+    },
+    {
+      "id": "clx0cve00000000000000002",
+      "eventType": "cve.finding",
+      "severity": "critical",
+      "status": "OPEN",
+      "entity": { "type": "system", "value": "CVE-2026-109618" },
+      "title": "P1 · CVE-2026-109618 (PHP2Shell)",
+      "description": "PHP 8.3.12 · shop.example.com — fix 8.3.36",
+      "source": "surveillance",
+      "confidence": 95,
+      "createdAt": "2026-11-06T09:00:00Z",
+      "lastSeenAt": "2026-11-07T09:00:00Z",
+      "findingId": "xfnd_1",
+      "cveId": "CVE-2026-109618",
+      "priority": "P1",
+      "findingUrl": "https://ismalicious.com/app/surveillance?finding=xfnd_1"
+    }
+  ],
+  "inbox": "https://ismalicious.com/app/alerts"
+}
+```
+
+The next page is `offset: 2`. Without `status` the page holds the open and
+acknowledged alerts, the API's default; `status: ["RESOLVED"]` lists the
+handled ones. A CVE alert that rests on VulnCheck's ranges carries its notice
+in `notices`, on the line and once for the page. Each value is checked
+against the API's own lists before the call, so a type the API does not know
+is an `invalid_params` error, not an empty page.
+
+`ack_alert` with `{ "alertId": "clx0cve00000000000000002", "status": "RESOLVED" }`
+sends `PATCH /alerts/clx0cve00000000000000002` with `{ "status": "RESOLVED" }`.
+On a CVE alert the answer names the finding it moved:
+
+```json
+{
+  "alert": {
+    "id": "clx0cve00000000000000002",
+    "status": "RESOLVED",
+    "eventType": "cve.finding",
+    "severity": "critical",
+    "entity": { "type": "system", "value": "CVE-2026-109618" },
+    "title": "P1 · CVE-2026-109618 (PHP2Shell)",
+    "acknowledgedAt": "2026-11-08T08:00:00Z",
+    "resolvedAt": "2026-11-08T08:00:00Z",
+    "updatedAt": "2026-11-08T08:00:00Z"
+  },
+  "finding": {
+    "id": "xfnd_1",
+    "status": "PATCHED",
+    "url": "https://ismalicious.com/app/surveillance?finding=xfnd_1"
+  },
+  "note": "A CVE alert follows its vulnerability finding, for the whole organization: the finding is now PATCHED, and every member's copy of this alert follows it. ack_finding sets NOT_AFFECTED or SNOOZED instead."
+}
+```
+
+`alert.status` is the API's after the change: a CVE alert takes its finding's
+status, so a finding already closed keeps its alert `RESOLVED`. Any other
+alert's answer has no `finding` and no `note`. Both tools read and change the inbox
+of the user the key belongs to: for an organization API key, the
+organization owner's. An alert in another member's inbox reads as
+`not_found`. Neither costs a request of the monthly quota; the key's burst
+limit applies.
+
+### Detection rules example
+
+`detection_rules` with `{ "kind": "sigma", "attack": "T1059.001", "minLevel": "high", "limit": 2 }`
+sends `GET /rules/sigma?attack=T1059.001&minLevel=high&limit=2` and answers
+the page without rule text:
+
+```json
+{
+  "kind": "sigma",
+  "count": 2,
+  "rules": [
+    {
+      "id": "indicator--d75fb35d-5b82-5cd3-9683-c787f1736a14",
+      "name": "Suspicious Encoded PowerShell Command Line",
+      "source": "example-source",
+      "author": "Example Author",
+      "license": "MIT",
+      "level": "high",
+      "attack": ["T1059.001"],
+      "cves": [],
+      "modified": "2026-11-16T02:14:00.000002Z"
+    }
+  ],
+  "nextCursor": "eyJtIjoxNzk…",
+  "ruleset": { "version": "20261116T0214Z", "builtAt": "2026-11-16T02:14:07Z" },
+  "notice": "Third-party rules, each under its own licence (see license and source). isMalicious grants no licence to them and gives no warranty that any use is permitted. The download carries NOTICE.md.",
+  "untrusted": true
+}
+```
+
+(One row shown; the figures are illustrative.) The next page is the same
+call with `cursor` set to `nextCursor`. `{ "kind": "sigma", "id": "indicator--…" }`
+reads one rule (`GET /rules/sigma/{id}`) with its description, source path,
+ref and URL, version and `content`, the rule text to load. A text above
+12,000 bytes is left out, never cut: the answer says `contentOmitted`, its
+size and the REST URL (`?format=raw`, on `ISMALICIOUS_API_BASE`) that
+returns it whole. `id` takes no other argument but `kind`; `minLevel` is for Sigma and `minScore` for YARA.
+A withdrawn rule answers `bad_request` (HTTP 410) with the id served in its
+place, when there is one. Below Pro, Enterprise or a running feed trial, the
+tool answers `forbidden` with the API's message. For the whole set, the zip
+is `GET /rules/{kind}/download`. Neither call costs a request of the monthly
+quota; the key's burst limit applies.
+
+### Package check example
+
+`check_package` with `{ "name": "chalk", "version": "5.6.1" }` sends
+`GET /check/package?name=chalk&version=5.6.1` to the website's API and answers:
+
+```json
+{
+  "package": "chalk",
+  "registry": "npm",
+  "version": "5.6.1",
+  "verdict": "compromised-release",
+  "headline": "chalk 5.6.1 is a listed compromised release.",
+  "advice": "Move off this release: pin one that is not listed, reinstall from a clean lockfile, and rotate the secrets an install could read.",
+  "releases": ["5.6.1"],
+  "firstSeen": "2026-12-05",
+  "lastSeen": "2026-12-08",
+  "page": "https://ismalicious.com/package/chalk"
+}
+```
+
+`{ "packages": [{ "name": "chalk", "version": "5.6.1" }, "debug@4.4.2", "left-pad@1.3.0"] }`
+sends one `POST /check/packages` and answers with `counts` per verdict, a
+`headline`, and `findings`: every package that is not `not-listed`, worst
+first. A `no-verdict` package is listed with its `reason`: a widely used
+name, an extension its lists do not accuse, or compromised releases that
+explain the listing (`held`), listings no list carries any more (`stale`),
+or a name cleared after a review (`reviewed`). An entry sent without a
+version and answered `compromised-release` only says the package has listed
+compromised releases: the headline counts it apart and asks for the version,
+never as installed. The answer is the one the
+package's page gives, and names no source. Each distinct package costs one
+request of the monthly quota; an entry the API cannot read costs nothing and
+is listed under `refused`.
+
 ## Errors
 
 Every failure is a result with `isError: true` and this body:
@@ -572,7 +779,8 @@ nothing.
 Gate tools 15 s, `check_indicator` 25 s, CVE tools 10 s (`exploited_cves`
 included), `search_indicators` 20 s, `check_indicators` 60 s,
 `check_password_exposure` 10 s, `scan_email` 20 s, `watch_domain` 30 s,
-`watch_dependencies` 45 s, `ack_finding` 10 s, `bootstrap_key` 15 s. `ISMALICIOUS_TIMEOUT_MS`
+`watch_dependencies` 45 s, `ack_finding` 10 s, `list_alerts` 10 s, `ack_alert` 10 s,
+`detection_rules` 10 s, `check_package` 30 s, `bootstrap_key` 15 s. `ISMALICIOUS_TIMEOUT_MS`
 replaces all of them; `ISMALICIOUS_TIMEOUT_<TOOL>_MS` (for example
 `ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS=3000`) sets one tool's and wins. A
 `notifications/cancelled` from the client aborts the HTTP call; the cancelled
@@ -602,12 +810,14 @@ What the server itself does to answer sooner:
   skip).
 - **Result cache**: a successful result is replayed to an identical call —
   same key, tool and normalised arguments — for 60 s (`check_indicator`,
-  `check_indicators`, `check_url`), 1 h (`get_cve`), 10 min
-  (`exploited_cves`) or 5 min (`recent_cves`, `search_indicators`). A result that lists pending facets is never
+  `check_indicators`, `check_url`), 1 h (`get_cve`), 15 min
+  (`detection_rules`), 10 min (`exploited_cves`) or 5 min (`recent_cves`,
+  `search_indicators`). A result that lists pending facets is never
   replayed: the re-check it invites goes to the API. A
   replay costs no request and says so (`meta.cached`, `meta.ageSec`, or a
   top-level `_cache`). `scan_before_use`, `scan_email`, `bootstrap_key`, the
-  three monitoring writes and errors are never cached. `ISMALICIOUS_CACHE_TTL_S` caps or (with `0`) disables it.
+  three monitoring writes, the two alert tools (an inbox read must show what
+  `ack_alert` just changed) and errors are never cached. `ISMALICIOUS_CACHE_TTL_S` caps or (with `0`) disables it.
 - **Shared calls**: identical calls in flight share one request, a result
   with pending facets included. A defanged and a plain form of one indicator
   are one call; each caller still gets its own `input`.
@@ -624,6 +834,11 @@ API host directly and skips that hop. `bootstrap_key` still goes to
 `ISMALICIOUS_WEB_BASE`). Billing is the same on both: `search_indicators`
 is charged one request of the monthly quota on either base.
 
+`list_alerts` and `ack_alert` call `https://api.ismalicious.com` while
+`ISMALICIOUS_API_BASE` is the default: `https://ismalicious.com/api/alerts`
+answers a signed-in browser only, and refused the key with a 401. Any other
+`ISMALICIOUS_API_BASE` is used for them as set.
+
 ## Resource
 
 `ismalicious://quota` (`application/json`): the scan meter from
@@ -636,7 +851,7 @@ of this session.
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ISMALICIOUS_API_KEY`, `ISMALICIOUS_API_SECRET` | Key pair; optional (bootstrap mode without them).                                                                                                                                                           |
 | `ISMALICIOUS_API_BASE`                          | Defaults to `https://ismalicious.com/api`; `https://api.ismalicious.com` calls the API host directly (see above).                                                                                           |
-| `ISMALICIOUS_WEB_BASE`                          | Base for `bootstrap_key`. Defaults to `ISMALICIOUS_API_BASE`, or to `https://ismalicious.com/api` when that is `https://api.ismalicious.com`.                                                               |
+| `ISMALICIOUS_WEB_BASE`                          | Base for `bootstrap_key` and `check_package`, which only the website serves. Defaults to `ISMALICIOUS_API_BASE`, or to `https://ismalicious.com/api` when that is `https://api.ismalicious.com`.            |
 | `ISMALICIOUS_TIMEOUT_MS`                        | Overrides every tool timeout.                                                                                                                                                                               |
 | `ISMALICIOUS_TIMEOUT_<TOOL>_MS`                 | One tool's timeout, e.g. `ISMALICIOUS_TIMEOUT_CHECK_INDICATOR_MS`; wins over `ISMALICIOUS_TIMEOUT_MS`.                                                                                                      |
 | `ISMALICIOUS_CACHE_TTL_S`                       | `0` turns the result cache off; `N` caps every cache lifetime at N seconds (never raises one).                                                                                                              |

@@ -57,6 +57,16 @@ export const MAX_BATCH = 10;
  * limit.
  */
 export const ANONYMOUS_MAX_BODY_BYTES = 64 * 1024;
+/**
+ * Bytes of request bodies being read at once, across every request the
+ * process serves. The per-request cap bounds one body; without this, an
+ * accepted key could hold any number of 15 MiB bodies in the memory of the
+ * process that also serves the website, on calls (`ping`, `tools/list`) that
+ * never reach Rust and so are never rate limited.
+ */
+export const BODY_BUDGET_BYTES = 256 * 1024 * 1024;
+/** Seconds a request refused for the body budget is told to wait. */
+export const BODY_BUDGET_RETRY_AFTER_S = 5;
 /** One process serves every caller from this cache; ~1 000 projections. */
 export const SHARED_CACHE_ENTRIES = 1_000;
 /** Product token Rust counts as MCP (`infra/client.rs`), plus the transport. */
@@ -121,25 +131,59 @@ export interface StreamableHttpOptions {
    */
   forwardHeaders?: readonly string[];
   maxBodyBytes?: number;
+  /**
+   * `BODY_BUDGET_BYTES` by default. Counted in the shared state, so requests
+   * given different values still share one counter.
+   */
+  bodyBudgetBytes?: number;
   maxBatch?: number;
   /** Defaults to one module-level state for the process. */
   shared?: RemoteSharedState;
   /** Client for every API call (tests); replaces the default clients. */
   http?: HttpClient;
+  /**
+   * Base of the tools only the website serves (`surface: "web"`:
+   * `check_package`, whose `/check/package` is a Next.js route Rust does not
+   * have). Defaults to `baseUrl`, which is the Rust host's internal address
+   * on ismalicious.com: there such a tool would 404. The website passes its
+   * own loopback (`/api/mcp`).
+   */
+  webBaseUrl?: string;
+  /** Client for the web-surface tools (tests); defaults to `http`. */
+  webHttp?: HttpClient;
   /** Win over `REMOTE_TOOL_TIMEOUTS_MS` and each tool's default. */
   toolTimeoutsMs?: Readonly<Record<string, number>>;
+  /**
+   * Tool permissions for this request. Both discovery and execution are
+   * restricted; an empty list permits none. Omitted keeps the remote set.
+   */
+  allowedTools?: readonly string[];
+  /** Instructions captured by clients registering a narrower tool profile. */
+  serverInstructions?: string;
   now?: () => Date;
 }
 
-/** Dispatch state, plus the keys Rust accepted (identity → valid until, ms). */
+/**
+ * Dispatch state, plus the keys Rust accepted (identity → valid until, ms)
+ * and the bytes the bodies being read have reserved from the body budget.
+ */
 export interface RemoteSharedState extends SharedDispatchState {
   checkedKeys: Map<string, number>;
+  /**
+   * Optional so a state built without it (0.8.0 had no body budget) still
+   * fits; absent reads as 0.
+   */
+  readingBodyBytes?: number;
 }
 
 export function createRemoteSharedState(
   maxEntries: number = SHARED_CACHE_ENTRIES,
 ): RemoteSharedState {
-  return { ...createSharedDispatchState(maxEntries), checkedKeys: new Map() };
+  return {
+    ...createSharedDispatchState(maxEntries),
+    checkedKeys: new Map(),
+    readingBodyBytes: 0,
+  };
 }
 
 const DEFAULT_SHARED = createRemoteSharedState();
@@ -259,28 +303,96 @@ function originAllowed(
   return allowed.includes(origin);
 }
 
+/** One request's share of the body budget, held in the shared state. */
+interface BodyReservation {
+  /** Hold `total` bytes in all, or `false` if the process would pass the budget. */
+  holdUpTo(total: number): boolean;
+  /** Hand back everything held. */
+  release(): void;
+}
+
+function reserveBody(
+  shared: RemoteSharedState,
+  budget: number,
+): BodyReservation {
+  let held = 0;
+  return {
+    holdUpTo(total) {
+      if (total <= held) return true;
+      const reading = shared.readingBodyBytes ?? 0;
+      if (reading + (total - held) > budget) return false;
+      shared.readingBodyBytes = reading + (total - held);
+      held = total;
+      return true;
+    },
+    release() {
+      shared.readingBodyBytes = (shared.readingBodyBytes ?? 0) - held;
+      held = 0;
+    },
+  };
+}
+
+type BodyRead =
+  | { kind: "read"; text: string }
+  | { kind: "too-large" }
+  | { kind: "over-budget" };
+
+const HUNG_UP = "The caller hung up while sending the body.";
+
 /**
- * The body, or `null` past the cap. Reads the stream itself rather than
- * trusting `Content-Length`, which a chunked request does not send.
+ * The body, unless it passes the cap or the budget. Reads the stream itself
+ * rather than trusting `Content-Length`, which a chunked request does not
+ * send. A declared length is reserved before the first byte is read, and
+ * bytes beyond it (all of a chunked body) as they arrive, before they are
+ * kept; the caller releases the reservation. Throws when the stream fails or
+ * the caller hangs up.
  */
-async function readBody(request: Request, max: number): Promise<string | null> {
+async function readBody(
+  request: Request,
+  max: number,
+  reservation: BodyReservation,
+): Promise<BodyRead> {
   const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > max) return null;
-  if (!request.body) return "";
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(value);
+  if (Number.isFinite(declared) && declared > max) return { kind: "too-large" };
+  if (!request.body) return { kind: "read", text: "" };
+  // Refused before the stream is touched, as the declared cap above is: on
+  // Node, cancelling it closes the connection before the answer goes out.
+  if (declared > 0 && !reservation.holdUpTo(declared)) {
+    return { kind: "over-budget" };
   }
-  return Buffer.concat(chunks).toString("utf8");
+  const signal = request.signal;
+  const reader = request.body.getReader();
+  const stop = () => reader.cancel().catch(() => undefined);
+  // A hang-up does not end the body stream by itself: cancelling it ends the
+  // pending read, which the check after each read reports as the hang-up.
+  const onAbort = () => void stop();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    if (signal?.aborted) {
+      await stop();
+      throw new Error(HUNG_UP);
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) throw new Error(HUNG_UP);
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        await stop();
+        return { kind: "too-large" };
+      }
+      if (!reservation.holdUpTo(size)) {
+        await stop();
+        return { kind: "over-budget" };
+      }
+      chunks.push(value);
+    }
+    return { kind: "read", text: Buffer.concat(chunks).toString("utf8") };
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -431,10 +543,10 @@ export async function handleStreamableHttp(
     request.headers,
     options.forwardHeaders ?? [],
   );
-  const client = (userAgent: string) =>
+  const client = (userAgent: string, baseUrl = options.baseUrl) =>
     options.http ??
     defaultHttpClient({
-      baseUrl: options.baseUrl,
+      baseUrl,
       apiKeyHeader: credential ?? null,
       extraHeaders,
       userAgent,
@@ -461,13 +573,28 @@ export async function handleStreamableHttp(
           options.maxBodyBytes ?? MAX_BODY_BYTES,
         )
       : (options.maxBodyBytes ?? MAX_BODY_BYTES);
-  let text: string | null;
+  const reservation = reserveBody(
+    shared,
+    options.bodyBudgetBytes ?? BODY_BUDGET_BYTES,
+  );
+  let read: BodyRead;
   try {
-    text = await readBody(request, maxBody);
+    read = await readBody(request, maxBody, reservation);
   } catch {
     return refusal(400, -32700, "Parse error: the body could not be read.");
+  } finally {
+    // Read, refused, failed or abandoned: nothing of it is being read now.
+    reservation.release();
   }
-  if (text === null) {
+  if (read.kind === "over-budget") {
+    return refusal(
+      503,
+      -32000,
+      "Server busy: too many request bodies are being read. Retry in a few seconds.",
+      { "Retry-After": String(BODY_BUDGET_RETRY_AFTER_S) },
+    );
+  }
+  if (read.kind === "too-large") {
     return credential === undefined
       ? unauthorized("An API key is required to send a body this large.", false)
       : refusal(413, -32000, "Request body too large.");
@@ -475,7 +602,7 @@ export async function handleStreamableHttp(
 
   let body: unknown;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(read.text);
   } catch {
     return refusal(400, -32700, "Parse error: the body is not JSON.");
   }
@@ -511,10 +638,19 @@ export async function handleStreamableHttp(
     baseUrl: options.baseUrl,
     apiKeyHeader: credential ?? null,
     http: client(REMOTE_USER_AGENT),
+    ...(options.webHttp || options.webBaseUrl
+      ? {
+          webHttp:
+            options.webHttp ??
+            client(REMOTE_USER_AGENT, options.webBaseUrl ?? options.baseUrl),
+        }
+      : {}),
     remote: true,
     shared,
     prewarm: false,
     toolTimeoutsMs: { ...REMOTE_TOOL_TIMEOUTS_MS, ...options.toolTimeoutsMs },
+    allowedTools: options.allowedTools,
+    serverInstructions: options.serverInstructions,
     now,
   });
 
@@ -534,8 +670,8 @@ export async function handleStreamableHttp(
     });
   };
   request.signal?.addEventListener("abort", onAbort, { once: true });
-  // `abort` never fires for a signal already aborted, as it is when the
-  // caller hung up during the key check or the body read.
+  // `abort` never fires for a signal already aborted. The body read refuses a
+  // caller who hung up before or while it ran; this catches any later one.
   if (request.signal?.aborted) aborted = true;
 
   try {

@@ -103,7 +103,7 @@
     "address": "45.83.64.1",
     "verdict": "malicious",
     "sources": 1,
-    "listed": ["Some Honeypot - Attackers"]
+    "listed": ["Spamhaus"]
   },
   "links": [
     {

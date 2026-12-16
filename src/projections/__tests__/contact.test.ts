@@ -119,6 +119,24 @@ describe("projectContact (email)", () => {
     expect(p).not.toHaveProperty("reportUrl");
   });
 
+  it("keeps the ransomware group a ransom-note address belongs to", () => {
+    const p = projectContact("wehavesolution@onionmail.org", {
+      ...emailListed,
+      attribution: {
+        ransomwareGroups: [
+          { name: "8Base", groupSlug: "8base" },
+          { name: "Dennisthehitman" },
+        ],
+      },
+    });
+    expect(p.attribution).toEqual({
+      ransomwareGroups: ["8Base", "Dennisthehitman"],
+    });
+    expect(
+      projectContact("billing@invoices-portal.example", emailListed),
+    ).not.toHaveProperty("attribution");
+  });
+
   it("calls an unlisted address at a malicious domain malicious, and says why", () => {
     const p = projectContact("ceo@evil.example", emailSenderDomain);
     expect(p).toMatchObject({
@@ -395,7 +413,7 @@ describe("projectCheckResult", () => {
       type: "domain",
     });
     expect(p.headline).toBe(
-      "user@evil.example was not evaluated as an email address: no verdict either way, which is not a clean verdict.",
+      "user@evil.example was not evaluated as an email address: no verdict either way, which is not a safety verdict.",
     );
     expect(p.note).toContain("it answered as domain");
     expect(p.meta).toEqual({ enrichment: "standard", processingMs: 2 });
@@ -406,6 +424,7 @@ describe("projectCheckResult", () => {
       localType: "domain",
     });
     expect(p.type).toBe("domain");
-    expect(p.verdict).toBe("clean");
+    expect(p.verdict).toBe("not_listed");
+    expect(p.recommendedAction).toBe("unverified");
   });
 });

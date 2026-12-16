@@ -5,7 +5,254 @@ All notable changes to `@ismalicious/mcp-server` will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.11.0] - Unreleased
+
+### Added
+
+- `check_package`: whether a package dependency is listed as malicious, or
+  the release installed as a compromised release of a legitimate package (the
+  supply-chain worm waves), in npm, PyPI, Go, Maven, crates.io, RubyGems,
+  NuGet, Packagist, Hex, GitHub Actions, VS Code and browser extensions.
+  `name` with `version` and `registry`, or `packages` with up to 1,000 at once
+  (a lockfile). `verdict` is `malicious`, `compromised-release`,
+  `compromised-other-release`, `not-listed` or `no-verdict` (`reason`:
+  `held`, `stale`, `reviewed`), the answer of the package's page on
+  ismalicious.com, which it links; it names no source. A batch's headline
+  counts an entry sent without a version apart: its `compromised-release`
+  says the package has listed compromised releases, not that one is
+  installed. One request of the
+  monthly quota per distinct package. It calls `GET /check/package` and
+  `POST /check/packages`, which only the website serves, so it follows
+  `ISMALICIOUS_WEB_BASE` (`surface: "web"`).
+- The remote transport takes `webBaseUrl` (and `webHttp` for tests): the base
+  of the tools only the website serves. Without it they went to `baseUrl`,
+  the Rust host's internal address, which has no such route.
+
+## [0.10.0] - Unreleased
+
+### Added
+
+- `check_indicator` keeps `attribution` when the API sends it (2026-12-06):
+  the C2 framework an address serves (`dualUse` when only a policy listing
+  names it, a tunnel or reverse proxy both sides run), the threat actor a
+  sample is filed under (with `basis`) and the ransomware group a ransom-note
+  address belongs to, by name, at most five each. The source's attribution,
+  never part of `verdict` or `recommendedAction`.
+- `infrastructure.attributes` derived from categories knows
+  `vulnerable-driver` and `dual-use-tool`.
+
+### Fixed
+
+- `list_alerts` and `ack_alert` work on the default base. They called
+  `https://ismalicious.com/api/alerts`, which the web app serves to a
+  signed-in browser only, so every call answered 401 and was reported as a
+  rotated or revoked key while the same key worked for every other tool.
+  With `ISMALICIOUS_API_BASE` at its default they now call
+  `https://api.ismalicious.com`, which takes the key; any other
+  `ISMALICIOUS_API_BASE` is used as set.
+- `watch_dependencies`'s description no longer says that sending the same
+  project name again replaces its file. Each call creates a new lockfile
+  source and uses one unit of the plan's watched-source quota; a project's
+  file is updated by re-uploading it at
+  https://ismalicious.com/app/surveillance/stack.
+
+### Changed
+
+- `check_indicator` answers `verdict` `not_listed` with `recommendedAction`
+  `unverified` for an IP, domain, URL or hash no threat source lists, where
+  it answered `clean` / `allow`. The site writes « Not listed » for the same
+  indicator, and not being listed is not evidence of safety, whereas an
+  agent acts on `allow` (owner decision D-03, 2026-11-20). `clean` and
+  `allow` are no longer values of `verdict` and `recommendedAction`; an agent
+  that matched `clean` matches `not_listed`, and one that waited for `allow`
+  reads `unverified` as nothing to act on either way, like `unknown`. Email
+  addresses and phone numbers are unchanged: never `not_listed`, `unknown`
+  when no source holds them.
+- The `not_listed` headline ends with « not being listed is not evidence of
+  safety ». A file NIST's NSRL knows and no threat source lists is
+  `not_listed` too (it was `clean`), and its headline says NSRL tells what the
+  file is, not that it is harmless.
+- An indicator a threat source lists is never `not_listed`, reputation
+  counters or not: with zeroed counters it now takes the risk-level fallback
+  (`suspicious`, or `malicious` at high and critical) instead of `clean`.
+  The gate (`check_url`) still says `clean` for such a document.
+- `check_indicators` relays the API's `allow` (the last rung of the Data
+  Trust ladder, where a not-listed or below-threshold row lands) as
+  `unverified`; no row is `allow` any more. The other actions are relayed as
+  the API sends them.
+- A headline or row error that said « not a clean verdict » says « not a
+  safety verdict ».
+- `check_url` and `scan_before_use` are unchanged: they return the gate's
+  `block | warn | allow` decision.
+
+## [0.9.0] - Unreleased
+
+### Added
+
+- `detection_rules`: the YARA and Sigma rules isMalicious redistributes, each
+  with its source and licence, and its author when one is named. A search (`GET /rules/{kind}`, `kind`
+  `yara` or `sigma`) by `query` (name or description, 100 characters at
+  most), `attack` (an ATT&CK technique; `T1059` matches its sub-techniques),
+  `cve`, `source`, `minLevel` (Sigma) or `minScore` (YARA), `modifiedSince`,
+  `limit` 1-20 (default 10) and `cursor`; each row is id, name, source,
+  author, `license`, the Sigma level or the YARA score, techniques, CVEs and
+  last change, never the rule text. With `id` (`indicator--<uuid>`): one rule
+  (`GET /rules/{kind}/{id}`) with its description (500 characters at most),
+  source path, ref and URL, version and text (`content`). A text above 12,000
+  bytes, or one whose JSON would pass the result limit, is never cut: it is
+  left out with `contentOmitted`, `contentBytes` and the REST URL that returns
+  it, on `ISMALICIOUS_API_BASE` (on the public API host for the remote
+  endpoint). Every answer carries the rules notice and `untrusted: true`: rule
+  text is third-party content. `id` with any search argument, `minLevel` with
+  YARA and `minScore` with Sigma are `invalid_params` before any request. A
+  403 reads `forbidden` with the API's message (Pro, Enterprise or a running
+  feed trial) and a hint built from the offer the API sends: the feed trial's
+  link, a payment on hold to settle, or the upgrade link. A 404 reads
+  `not_found` with where ids come from; a 410 (a rule its source withdrew)
+  `bad_request` with the id served in its place; a 503 `not_ready` (a kind not
+  loaded yet) `upstream_error` with a hint to retry after `Retry-After`, not
+  an outage one. Read-only, needs a key, cached 15 minutes on the normalised
+  arguments, 10 s timeout, no request of the monthly quota.
+- `list_alerts`: one page of the alert inbox (`GET /alerts`), open and
+  acknowledged alerts by default, most recent activity first. Filters
+  `status`, `severity`, `eventType`, `entityType` (subsets of the API's own
+  values, checked before the call: an unknown one is `invalid_params`, where
+  the API would answer 500) and `search`; `limit` 1-50 (default 20) and
+  `offset`. Each alert is a compact line (id, type, severity, status, entity,
+  title, description cut at 300 characters, source, confidence, dates); a CVE
+  alert (`cve.finding`) adds `findingId`, `cveId`, `priority` and the
+  notices its payload carries. `hasMore` says another page follows at
+  `offset + returned`, also when the result limit drops tail alerts.
+  Read-only (`readOnlyHint: true`, `openWorldHint: false`), needs a key, never
+  cached, no request of the monthly quota.
+- `ack_alert`: set one alert's status, `ACKNOWLEDGED`, `RESOLVED` or `OPEN`
+  (`PATCH /alerts/{id}`); an id outside the inbox reads as not found, with
+  where ids come from. A CVE alert's answer names the finding the API moved
+  (`finding: { id, status }`) and says that the finding, and every member's
+  copy of the alert, follow for the whole organization; the alert's status is
+  the one the API returns. `readOnlyHint: false`, `destructiveHint: false`,
+  `idempotentHint: true`; needs a key, never cached.
+- For an organization API key both tools work on the organization owner's
+  inbox, as `GET /alerts` does; their descriptions say so. Neither is in the
+  read-only profile of a Google-connected account (`allowedTools`), which is
+  unchanged.
+- `get_cve` takes an external id as well as a CVE id: GHSA, PYSEC, GO,
+  RUSTSEC, PSF, EEF, JLSEC, BIT, EUVD, GCVE…, the bundle advisories (USN,
+  RHSA, ALSA, RLSA, DSA, SUSE-SU…), Exploit-DB, ZDI, Microsoft bulletins and
+  Metasploit module paths. One CVE comes back as its record with
+  `resolvedFrom`; several as `candidates` (at most ten, newest first, `count`
+  the total the id names) to look up by CVE id. The advertised `id` pattern
+  takes every shape the tool accepts, `ECHO-CVE-…` and `ROOT-CVE-…` included.
+  Still one request: the API answers `GET /cve?id=<external id>` with the
+  record, or with `300` and the list. Cached per scheme and id, so two GHSA
+  ids never share an answer.
+- `get_cve` lists the CVE's external ids by relation (`identifiers`: `alias`,
+  `bundle`, `exploit-module`, `exploit-reference`; the first six, the total
+  in `identifiersTotal` when cut).
+- `get_cve` says how many Metasploit Framework modules cite the CVE
+  (`exploitation.metasploit`, a count; module metadata © Rapid7, Inc.,
+  BSD-3-Clause). The module paths are external ids, under
+  `identifiers["exploit-module"]`, after the aliases: a CVE with six aliases
+  or more shows none of them here (`GET /cve?id=` lists them all). A module
+  is a public exploit, not an observed exploitation.
+
+- `watch_domain`, `watch_dependencies` and `ack_finding` pass on the notices
+  the API sends with a finding (`notices`): VulnCheck's Service Terms (§12)
+  ask for « This product uses data from VulnCheck (https://vulncheck.com). »
+  in every output that carries its ranges. Each finding line names the ones
+  it rests on, and `watch_domain`/`watch_dependencies` list them once for all
+  the findings counted, the ten shown and the rest. Absent when none applies.
+- `get_cve`, `recent_cves` and `exploited_cves` carry an `attribution` block:
+  MITRE's CVE copyright designation with the CVE Program Terms of Use
+  licence, which the terms require in every copy of a CVE record, and the NVD
+  notice. `get_cve` also lists the sources the answer draws on (at most ten;
+  the full manifest is `GET /cve/attribution`, free) and the values served
+  against their publisher's terms (`restricted`). Read from the API's
+  `attribution`; against an older API the notices come from constants held
+  equal to `apps/rust-api/assets/cve-attribution.json` by a test.
+
+### Changed
+
+- `HttpClient`, the exported type of the client a `createServer({ http })`
+  embedder may pass, gains `patch(path, body, options)` (`ack_alert`). The
+  default client sends it with a JSON body, never retries it, and follows a
+  redirect of it only on 307 or 308, like a POST.
+
+- `server.json` sends the MCP registry's reader to https://ismalicious.com/mcp,
+  the page listing every tool and the install, as `package.json` already did;
+  it named `/prompt-injection-scanner`, a page about one tool. The registry
+  reads it on the next publish, and `mcp-publish.yml` only publishes a
+  version npm does not hold yet: 0.8.0 is already on npm, so this change goes
+  live with 0.8.1 or later, never with a re-run at 0.8.0.
+
+- Started without a key, the local server's instructions name every tool it
+  lists (`bootstrap_key` and `exploited_cves`, the tools with
+  `requiresKey: false`) instead of saying only `bootstrap_key` is available,
+  which contradicted its own tool list.
+
+- `get_cve` keeps under 4 KB with the attribution block: at most 5 affected
+  packages (was 8), 3 vendor advisories (was 4), 5 references (was 8) and a
+  400-character description (was 600). The totals still say how many the API
+  sent.
+- `get_cve` stays under 4 KB with every list full, the CNA's declared
+  products, the external identifiers and the Metasploit count included: the
+  CNA block (`cnaAffected`, at most 3 entries of 3 ranges) takes the room the
+  other lists leave, and when even its count leaves the answer over 4 KB the
+  references give way, last first, down to one (`referencesTotal` says how
+  many it would have listed; the CVE page at `url` has them all).
+- `exploited_cves`: the description states the API's new order — CVEs first
+  attested inside the window before those only seen again in it, confirmed
+  first in each, then the most recent evidence. It used to say « confirmed
+  first » across the whole window, the order the API gave before this change.
+- `RemoteSharedState.readingBodyBytes`, the bytes reserved from the body
+  budget, is optional and read as 0 when absent, so a shared state built
+  as 0.8.0 built it, without the field, still compiles and counts from 0.
+
+### Fixed
+
+- `bootstrap_key` tells the issuance route's two per-IP refusals apart. Only
+  the MCP bucket's (« One API key per address per day ») says a key was
+  already issued on this channel (`quota.limit: 1`). The shared bucket's
+  (« Too many API keys requested from this address »: three keys a day
+  across web, curl and this tool) now says that allowance is spent and no
+  key was issued here, retry after the wait given or register
+  (`quota.limit: 3`); it used to point the agent at a key it never received.
+  The mailbox and daily-cap refusals keep the generic envelope.
+- README, remote endpoint: `resources/list` and `resources/templates/list`
+  are listed among the methods answered without a key, as they always were.
+  The key check charges no request and no scan but counts once against the
+  per-minute burst limit; the 5-minute window after it only delays the
+  endpoint's own 401 (Rust authenticates every tool call) and lets that
+  key's cached results replay; a check that gets a 5xx or times out lets the
+  request through.
+- README: `watch_dependencies` is not idempotent, contrary to the 0.8.0
+  notes below, which say all three monitoring tools are: each call creates
+  a new lockfile source, so a retry after a timeout can use a second one, or
+  get 402 on Free. Its `idempotentHint` is unchanged.
+
+### Security
+
+- Remote endpoint: the shared result cache keys a call on the SHA-256 of its
+  normalised arguments rather than on their JSON, so an oversized argument
+  no longer makes an oversized key. Which calls share an entry is unchanged.
+- `check_indicators`: a cached batch keeps each indicator refused before
+  sending as its position and rebuilds the row on replay. Refused input,
+  which charges no request, could fill the cache shared by every caller
+  (~640 KiB an entry for 100 inputs of 2,048 characters) and evict the
+  others' entries. The answer, `_cache` marker included, and billing are
+  unchanged.
+- The result cache drops expired entries among its 16 least recently used
+  on each store, besides when their key is read again.
+- Remote endpoint: the request bodies one process is reading at once share
+  a budget, 256 MiB by default (`bodyBudgetBytes` option, exported as
+  `BODY_BUDGET_BYTES`). A declared `Content-Length` is reserved before the
+  first byte is read, a chunked body as its bytes arrive, and the
+  reservation is released when the read ends, fails or the caller hangs
+  up. A request that would pass the budget gets 503 with `Retry-After: 5`
+  and a JSON-RPC error (`-32000`, `id: null`), like the transport's other
+  refusals. Before, an accepted key could keep any number of 15 MiB bodies
+  in memory on calls that never reach the API (`ping`, `tools/list`). The
+  per-request limits (15 MiB with a key, 64 KiB without) are unchanged.
 
 ## [0.8.0] - 2026-10-23
 

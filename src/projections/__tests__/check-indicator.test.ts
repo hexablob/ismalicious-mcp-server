@@ -6,6 +6,12 @@ import {
   projectCheckIndicator,
   verdictFromCheck,
 } from "../check-indicator.js";
+// `check-domain.json` and `check-ip-malicious.json` are production captures
+// from before review D-11 (2026-11-20): they still carry the retired
+// « Feeds list entity; scanner sample incomplete » signal and its « Provider
+// disagreement requires analyst review » reason, as a stream answer cached
+// before the deploy replays them. Rust no longer emits either; the
+// `fast_check.rs` fixtures below are what it answers now.
 import domainFixture from "../../__tests__/fixtures/check-domain.json";
 import cloudOnlyFixture from "../../__tests__/fixtures/check-ip-cloud-only.json";
 import ipFixture from "../../__tests__/fixtures/check-ip-malicious.json";
@@ -42,7 +48,7 @@ describe("projectCheckIndicator", () => {
     const p = projectCheckIndicator("mo3i5n46.de", domainFixture);
     expect(size(p)).toBeLessThanOrEqual(MAX_RESULT_BYTES);
     expect(p.type).toBe("domain");
-    expect(["malicious", "suspicious", "clean"]).toContain(p.verdict);
+    expect(["malicious", "suspicious", "not_listed"]).toContain(p.verdict);
     expect(p.flags).toEqual(
       expect.objectContaining({
         delisted: expect.any(Boolean),
@@ -51,16 +57,40 @@ describe("projectCheckIndicator", () => {
     );
   });
 
-  it("handles a clean, never-seen indicator", () => {
+  it("calls an indicator no threat source lists not_listed / unverified, never clean / allow", () => {
+    // Owner decision D-03 (2026-11-20): the site writes « Not listed » here,
+    // and not being listed is not evidence of safety.
     const p = projectCheckIndicator("example.com", {
       malicious: false,
       reputation: { malicious: 0, suspicious: 0, harmless: 0, undetected: 0 },
       sources: [],
     });
-    expect(p.verdict).toBe("clean");
-    expect(p.recommendedAction).toBe("allow");
-    expect(p.headline).toBe("example.com is not listed by any of our sources.");
+    expect(p.verdict).toBe("not_listed");
+    expect(p.recommendedAction).toBe("unverified");
+    expect(p.malicious).toBe(false);
+    expect(p.headline).toBe(
+      "example.com is not listed by any of our sources; not being listed is not evidence of safety.",
+    );
     expect(p.blocklist).toEqual({ hits: 0, listed: false, sources: [] });
+    expect(JSON.stringify(p)).not.toMatch(/"clean"|"allow"/);
+  });
+
+  it("never answers clean or allow on any committed fixture", () => {
+    for (const [indicator, fixture] of [
+      ["45.148.10.242", ipFixture],
+      ["mo3i5n46.de", domainFixture],
+      ["13.107.6.152", cloudOnlyFixture],
+      ["20.55.12.9", mixedFixture],
+      [hashFixture.hashInfo.sha256, hashFixture],
+      ["cold.example", domainFastPending],
+      [hashFastPending.hashInfo.hash, hashFastPending],
+    ] as const) {
+      const p = projectCheckIndicator(indicator, fixture);
+      expect(["malicious", "suspicious", "not_listed", "unknown"]).toContain(
+        p.verdict,
+      );
+      expect(["block", "review", "unverified"]).toContain(p.recommendedAction);
+    }
   });
 
   it("handles a known-good hash and a suspicious one", () => {
@@ -72,8 +102,14 @@ describe("projectCheckIndicator", () => {
       hashInfo: { nsrl: true },
     });
     expect(good.type).toBe("hash");
-    expect(good.verdict).toBe("clean");
-    expect(good.headline).toContain("known-good");
+    // NSRL says what the file is, not that it is harmless: not listed, and
+    // nothing to act on either way.
+    expect(good.verdict).toBe("not_listed");
+    expect(good.recommendedAction).toBe("unverified");
+    expect(good.headline).toBe(
+      `${sha} is known software (NSRL), which says what the file is, not that it is harmless; no threat source lists it.`,
+    );
+    expect(good.headline).not.toContain("known-good");
     const sus = projectCheckIndicator(sha, {
       malicious: false,
       reputation: { malicious: 0, suspicious: 2 },
@@ -159,7 +195,7 @@ describe("projectCheckIndicator", () => {
     expect(p.malicious).toBe(true);
   });
 
-  it("calls a hash no source has seen unknown, never clean", () => {
+  it("calls a hash no source has seen unknown, never not listed", () => {
     // The shape `/check?hash=` returns for a miss: a full document with
     // zeroed counters, which the gate ladder alone reads as clean.
     const sha = "e".repeat(64);
@@ -185,17 +221,17 @@ describe("projectCheckIndicator", () => {
     expect(p.recommendedAction).toBe("unverified");
     expect(p.risk).toEqual({ summary });
     expect(p.headline).toBe(
-      `${sha} is unknown to our sources: no evidence either way, which is not a clean verdict.`,
+      `${sha} is unknown to our sources: no evidence either way, which is not a safety verdict.`,
     );
   });
 
-  it("calls an IP listed only by cloud ranges clean, and says what it is", () => {
+  it("calls an IP listed only by cloud ranges not listed, and says what it is", () => {
     // reputation is null on stored documents, so this is the fallback path
     // that used to send every Office 365 range hit to review.
     const p = projectCheckIndicator("13.107.6.152", cloudOnlyFixture);
     expect(size(p)).toBeLessThanOrEqual(MAX_RESULT_BYTES);
-    expect(p.verdict).toBe("clean");
-    expect(p.recommendedAction).toBe("allow");
+    expect(p.verdict).toBe("not_listed");
+    expect(p.recommendedAction).toBe("unverified");
     expect(p.malicious).toBe(false);
     expect(p.blocklist).toEqual({ hits: 0, listed: false, sources: [] });
     expect(p.infrastructure).toEqual({
@@ -214,7 +250,7 @@ describe("projectCheckIndicator", () => {
       ],
     });
     expect(p.headline).toBe(
-      "13.107.6.152 is not listed by any threat source; known infrastructure: cloud, saas; risk 12/100.",
+      "13.107.6.152 is not listed by any threat source; known infrastructure: cloud, saas; risk 12/100; not being listed is not evidence of safety.",
     );
   });
 
@@ -258,7 +294,8 @@ describe("projectCheckIndicator", () => {
       ],
       riskScore: { level: "high" },
     });
-    expect(p.verdict).toBe("clean");
+    expect(p.verdict).toBe("not_listed");
+    expect(p.recommendedAction).toBe("unverified");
     expect(p.infrastructure?.attributes).toEqual(["allowlist", "tor-exit"]);
     expect(p.infrastructure?.sources.map((s) => s.threatClass)).toEqual([
       "infrastructure",
@@ -266,8 +303,71 @@ describe("projectCheckIndicator", () => {
       "policy",
     ]);
     expect(p.headline).toBe(
-      "185.220.101.1 is not listed by any threat source; known infrastructure: allowlist, tor-exit.",
+      "185.220.101.1 is not listed by any threat source; known infrastructure: allowlist, tor-exit; not being listed is not evidence of safety.",
     );
+  });
+
+  it("derives the driver and dual-use attributes of 2026-12-06 from categories", () => {
+    const p = projectCheckIndicator("1.117.71.120", {
+      malicious: false,
+      sources: [
+        {
+          name: "Tunnels",
+          category: "dual-use",
+          categories: ["dual-use", "tunnel"],
+          threatClass: "policy",
+        },
+        { name: "Drivers", category: "byovd", threatClass: "policy" },
+      ],
+    });
+    expect(p.infrastructure?.attributes).toEqual([
+      "dual-use-tool",
+      "vulnerable-driver",
+    ]);
+  });
+
+  it("keeps what the listings attribute the indicator to, by name only", () => {
+    const p = projectCheckIndicator("183.60.226.2", {
+      malicious: true,
+      reputation: { malicious: 1 },
+      sources: [{ name: "C2 feed", category: "c2" }],
+      attribution: {
+        c2Frameworks: [
+          {
+            name: "Cobalt Strike",
+            verifiedAt: "2026-12-06T03:54:36Z",
+            dualUse: false,
+            attackId: "S0154",
+          },
+          { name: "FRP", dualUse: true },
+        ],
+        threatActors: [{ name: "APT28", basis: "single-vendor-report" }],
+        ransomwareGroups: [{ name: "8Base", groupSlug: "8base" }],
+      },
+    });
+    expect(p.attribution).toEqual({
+      c2Frameworks: [
+        { name: "Cobalt Strike", verifiedAt: "2026-12-06T03:54:36Z" },
+        { name: "FRP", dualUse: true },
+      ],
+      threatActors: [{ name: "APT28", basis: "single-vendor-report" }],
+      ransomwareGroups: ["8Base"],
+    });
+    // The publisher's word never moves the verdict.
+    expect(p.verdict).toBe("malicious");
+    expect(JSON.stringify(p)).not.toContain("S0154");
+  });
+
+  it("omits attribution when the API sent none or an empty block", () => {
+    expect(
+      projectCheckIndicator("45.148.10.242", ipFixture).attribution,
+    ).toBeUndefined();
+    expect(
+      projectCheckIndicator("1.2.3.4", {
+        malicious: false,
+        attribution: { c2Frameworks: [{ name: " " }], threatActors: "x" },
+      }).attribution,
+    ).toBeUndefined();
   });
 
   it("omits the infrastructure block when every listing is a threat listing", () => {
@@ -342,6 +442,7 @@ describe("projectCheckIndicator: what an agent cites", () => {
   });
 
   it("keeps the top three evidence reasons, without repeating the risk summary", () => {
+    // A capture from before D-11: its third reason is the retired one.
     const ip = projectCheckIndicator("45.148.10.242", ipFixture);
     expect(ip.reasons).toEqual([
       "Primary classification: suspicious",
@@ -352,6 +453,17 @@ describe("projectCheckIndicator: what an agent cites", () => {
     expect(projectCheckIndicator("20.55.12.9", mixedFixture).reasons).toEqual([
       "Listed by GreenSnow - Attackers (attack) in the last 48h",
     ]);
+  });
+
+  it("relays no scanner-sample disagreement on a body Rust answers today (D-11)", () => {
+    const p = projectCheckIndicator("cold.example", domainFastPending);
+    expect(p.reasons.length).toBeGreaterThan(0);
+    expect(p.reasons).not.toContain(
+      "Provider disagreement requires analyst review",
+    );
+    expect(JSON.stringify(domainFastPending)).not.toContain(
+      "scanner sample incomplete",
+    );
   });
 
   it("falls back to the score factors that raised the score, largest first", () => {
@@ -423,7 +535,7 @@ describe("projectCheckIndicator: what an agent cites", () => {
     expect(pending.headline).not.toMatch(/re-check in a few seconds/);
   });
 
-  it("calls a hash whose CIRCL lookup outran the deadline unknown and pending, never clean", () => {
+  it("calls a hash whose CIRCL lookup outran the deadline unknown and pending, never not listed", () => {
     const hash = hashFastPending.hashInfo.hash;
     const p = projectCheckIndicator(hash, hashFastPending);
     expect(p).toMatchObject({
@@ -438,7 +550,7 @@ describe("projectCheckIndicator: what an agent cites", () => {
     // nothing.
     expect(p.risk).not.toHaveProperty("score");
     expect(p.headline).toBe(
-      `${hash} is unknown to our sources: no evidence either way, which is not a clean verdict. Not cached yet: circl; one re-check after a few seconds may complete it. If it is still pending then, this answer stands: do not re-check again.`,
+      `${hash} is unknown to our sources: no evidence either way, which is not a safety verdict. Not cached yet: circl; one re-check after a few seconds may complete it. If it is still pending then, this answer stands: do not re-check again.`,
     );
   });
 
@@ -461,7 +573,9 @@ describe("verdictFromCheck mirrors gate.rs", () => {
     expect(verdictFromCheck({ reputation: { suspicious: 1 } })).toBe(
       "suspicious",
     );
-    expect(verdictFromCheck({ reputation: { suspicious: 0 } })).toBe("clean");
+    expect(verdictFromCheck({ reputation: { suspicious: 0 } })).toBe(
+      "not_listed",
+    );
     expect(verdictFromCheck({})).toBe("unknown");
   });
   it("reads lookupStatus before the zeroed counters of an unseen hash", () => {
@@ -472,11 +586,14 @@ describe("verdictFromCheck mirrors gate.rs", () => {
       sources: [],
     };
     expect(verdictFromCheck(miss)).toBe("unknown");
-    // NSRL membership is evidence: a known-good file is clean.
-    expect(verdictFromCheck({ ...miss, knownGood: true })).toBe("clean");
-    expect(verdictFromCheck({ ...miss, lookupStatus: "known" })).toBe("clean");
+    // NSRL membership is evidence of what the file is: it is known, and no
+    // threat source lists it. Not a safety verdict.
+    expect(verdictFromCheck({ ...miss, knownGood: true })).toBe("not_listed");
+    expect(verdictFromCheck({ ...miss, lookupStatus: "known" })).toBe(
+      "not_listed",
+    );
   });
-  it("never calls a cited indicator clean when reputation counts are missing", () => {
+  it("never calls a cited indicator not listed when reputation counts are missing", () => {
     expect(
       verdictFromCheck({
         malicious: false,
@@ -491,7 +608,31 @@ describe("verdictFromCheck mirrors gate.rs", () => {
         riskScore: { level: "low" },
       }),
     ).toBe("suspicious");
-    expect(verdictFromCheck({ malicious: false, sources: [] })).toBe("clean");
+    expect(verdictFromCheck({ malicious: false, sources: [] })).toBe(
+      "not_listed",
+    );
+  });
+  it("never calls a cited indicator not listed, even with zeroed reputation counts", () => {
+    // The gate says `clean` for this document; a threat listing is not
+    // « not listed », so the risk level decides, as without counters.
+    const cited = {
+      malicious: false,
+      reputation: { malicious: 0, suspicious: 0 },
+      sources: [{ name: "a" }],
+    };
+    expect(verdictFromCheck({ ...cited, riskScore: { level: "low" } })).toBe(
+      "suspicious",
+    );
+    expect(
+      verdictFromCheck({ ...cited, riskScore: { level: "critical" } }),
+    ).toBe("malicious");
+    // Non-threat listings with zeroed counters stay not listed.
+    expect(
+      verdictFromCheck({
+        ...cited,
+        sources: [{ name: "CIRCL HashLookup", threatClass: "allowlist" }],
+      }),
+    ).toBe("not_listed");
   });
   it("ignores infrastructure, policy and allowlist listings in the fallback", () => {
     for (const threatClass of ["infrastructure", "policy", "allowlist"]) {
@@ -501,7 +642,7 @@ describe("verdictFromCheck mirrors gate.rs", () => {
           sources: [{ name: "a", threatClass }],
           riskScore: { level: "high" },
         }),
-      ).toBe("clean");
+      ).toBe("not_listed");
     }
     expect(
       verdictFromCheck({
@@ -563,7 +704,7 @@ describe("verdictFromCheck and NSRL", () => {
     ).toBe("suspicious");
     expect(
       verdictFromCheck({ malicious: false, knownGood: true, sources: [] }),
-    ).toBe("clean");
+    ).toBe("not_listed");
     expect(
       verdictFromCheck({
         malicious: false,
@@ -571,7 +712,7 @@ describe("verdictFromCheck and NSRL", () => {
         sources: [{ name: "a", threatClass: "allowlist" }],
         riskScore: { level: "high" },
       }),
-    ).toBe("clean");
+    ).toBe("not_listed");
   });
   it("only a true flag counts", () => {
     for (const knownGood of [false, undefined, "true", 1, null]) {

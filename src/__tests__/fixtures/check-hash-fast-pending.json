@@ -27,6 +27,7 @@
     "factors": [
       {
         "name": "Threat feeds",
+        "key": "threatFeeds",
         "weight": 0.45,
         "score": 0.0,
         "contribution": 0.0,
@@ -34,6 +35,7 @@
       },
       {
         "name": "Infrastructure",
+        "key": "infrastructure",
         "weight": 0.23,
         "score": 35.0,
         "contribution": 8.05,
@@ -41,13 +43,36 @@
       },
       {
         "name": "Context",
+        "key": "context",
         "weight": 0.1,
         "score": 0.0,
         "contribution": 0.0,
         "description": "No extra contextual drivers"
       }
     ],
-    "summary": "Unknown hash: no malicious or trusted evidence is available. This score is not a safety verdict."
+    "summary": "Unknown hash: no malicious or trusted evidence is available. This score is not a safety verdict.",
+    "summaryCode": {
+      "code": "risk_summary",
+      "params": {
+        "level": "safe",
+        "threatListings": 0,
+        "malicious": false,
+        "concerns": [
+          "infrastructure"
+        ]
+      }
+    },
+    "adjustments": [
+      {
+        "code": "weights_rescaled",
+        "effect": {
+          "op": "rescale",
+          "value": 0.78,
+          "from": 8.05,
+          "to": 10.32
+        }
+      }
+    ]
   },
   "dataTrust": {
     "observedAt": "2026-09-30T12:00:00+00:00",
@@ -58,7 +83,7 @@
     "freshness": "unknown",
     "sourceAgreement": {
       "count": 0,
-      "weightedStrength": -0.0,
+      "weightedStrength": 0.0,
       "level": "none",
       "scannerDetections": 0,
       "scannerSuspicious": 0,
@@ -93,14 +118,20 @@
     "contradictorySignals": [],
     "sourceSummary": {
       "count": 0,
-      "weightedStrength": -0.0,
+      "weightedStrength": 0.0,
       "highReliabilityCount": 0,
       "noiseWarnings": []
     },
     "freshness": "unknown",
     "dataAgeHours": null,
     "recommendedAction": "review",
-    "analystStatus": "new"
+    "analystStatus": "new",
+    "reasonCodes": [
+      {
+        "code": "hash_unknown",
+        "params": {}
+      }
+    ]
   },
   "pending": [
     "circl"

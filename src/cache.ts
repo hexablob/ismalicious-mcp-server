@@ -16,6 +16,13 @@
 import { createHash } from "node:crypto";
 
 export const CACHE_MAX_ENTRIES = 500;
+/**
+ * Least recently used entries looked at on each `set` for one already
+ * expired. An expired entry is dropped when its key is read again; one
+ * nobody asks for again would otherwise keep its value until the bound
+ * pushes it out. Defence in depth: the bound still holds alone.
+ */
+export const EXPIRED_SWEEP = 16;
 
 export interface CachedResult {
   value: unknown;
@@ -53,6 +60,7 @@ export function createResultCache(
     set(key, value, ttlSec, nowMs) {
       if (!(ttlSec > 0)) return;
       entries.delete(key);
+      dropExpired(entries, nowMs);
       entries.set(key, {
         value,
         storedAt: nowMs,
@@ -68,6 +76,19 @@ export function createResultCache(
       return entries.size;
     },
   };
+}
+
+/**
+ * Removes the expired among the `EXPIRED_SWEEP` least recently used entries.
+ * Each is one `get` would already have refused, so no live entry goes.
+ */
+function dropExpired(entries: Map<string, Entry>, nowMs: number): void {
+  let looked = 0;
+  for (const [key, entry] of entries) {
+    if (looked === EXPIRED_SWEEP) return;
+    looked += 1;
+    if (entry.expiresAt <= nowMs) entries.delete(key);
+  }
 }
 
 /** JSON with object keys sorted at every depth and `undefined` dropped. */

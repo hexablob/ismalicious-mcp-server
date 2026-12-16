@@ -51,7 +51,7 @@
     "freshness": "unknown",
     "sourceAgreement": {
       "count": 0,
-      "weightedStrength": -0.0,
+      "weightedStrength": 0.0,
       "level": "none",
       "scannerDetections": 0,
       "scannerSuspicious": 0,
@@ -83,7 +83,7 @@
     "contradictorySignals": [],
     "sourceSummary": {
       "count": 0,
-      "weightedStrength": -0.0,
+      "weightedStrength": 0.0,
       "highReliabilityCount": 0,
       "noiseWarnings": []
     },

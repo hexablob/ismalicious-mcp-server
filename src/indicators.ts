@@ -924,8 +924,8 @@ function typeHash(input: string, value: string): Classification | undefined {
  * first, `"john doe"@x.com` and `user@localhost` are not), digits and
  * separators the phone rule rejects, a number written with letters,
  * whitespace, brackets or a scheme left over. The API would look each one up
- * as a domain that never exists and answer "not listed" — a clean / allow
- * verdict on an address or a number.
+ * as a domain that never exists and answer "not listed" — a verdict about
+ * that domain, relayed as one on an address or a number.
  */
 export function classifyIndicator(raw: string): Classification {
   const input = raw.trim();

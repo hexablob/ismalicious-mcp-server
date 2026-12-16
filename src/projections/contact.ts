@@ -12,7 +12,8 @@
  *
  * Before that contract the API looked an address up as the domain
  * `user@host`, found nothing and said `malicious: false`, which the IP/domain
- * ladder reads as clean / allow: a false allow, charged a request. When the
+ * ladder read as clean / allow (`not_listed` / `unverified` since 0.10.0): a
+ * verdict about a key that never exists, charged a request. When the
  * indicator is an address or a number but the body is not typed as one, the
  * answer is `unknown` / `unverified` with a note that the API did not
  * evaluate it — never a verdict borrowed from the wrong lookup.
@@ -20,8 +21,10 @@
 
 import {
   inputIfRefanged,
+  projectIndicatorAttribution,
   projectInfrastructure,
   projectSources,
+  type IndicatorAttributionProjection,
   type InfrastructureAttribution,
   type SourceEntry,
 } from "./check-indicator.js";
@@ -107,6 +110,8 @@ export interface ContactProjection {
     truncated?: boolean;
   };
   infrastructure?: InfrastructureAttribution;
+  /** The group a ransom-note address belongs to, by name (`check_indicator`'s). */
+  attribution?: IndicatorAttributionProjection;
   timeline?: { firstSeen?: string; lastSeen?: string };
   email?: EmailFacts;
   phone?: PhoneFacts;
@@ -307,6 +312,7 @@ export function projectContact(
   const { threats, threatTotal, nonThreats } = projectSources(raw);
   const hits = num(raw.blocklistHits) ?? threatTotal;
   const infrastructure = projectInfrastructure(raw, nonThreats, maxSources);
+  const attribution = projectIndicatorAttribution(raw);
   const riskScore = rec(raw.riskScore);
   // An unknown verdict measured nothing: a 0 would read as "safe".
   const risk = compact({
@@ -354,6 +360,7 @@ export function projectContact(
       ...(threats.length > maxSources ? { truncated: true } : {}),
     },
     ...(infrastructure ? { infrastructure } : {}),
+    ...(attribution ? { attribution } : {}),
     ...(Object.keys(timeline).length ? { timeline } : {}),
     ...(email ? { email } : {}),
     ...(phone ? { phone } : {}),
@@ -383,7 +390,7 @@ export function projectUnevaluated(
     ...(input ? { input } : {}),
     type,
     verdict: "unknown",
-    headline: `${indicator} was not evaluated as ${ARTICLE[type]} ${noun}: no verdict either way, which is not a clean verdict.`,
+    headline: `${indicator} was not evaluated as ${ARTICLE[type]} ${noun}: no verdict either way, which is not a safety verdict.`,
     recommendedAction: "unverified",
     malicious: false,
     lookupStatus: "unknown",
