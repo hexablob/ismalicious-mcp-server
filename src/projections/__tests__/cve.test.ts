@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -24,17 +24,22 @@ import {
 } from "../cve.js";
 import { ID_PATTERN } from "../../tools/get-cve.js";
 
-/** The manifest the API serves (`apps/rust-api/assets/cve-attribution.json`). */
-const manifest = JSON.parse(
-  readFileSync(
-    fileURLToPath(
-      new URL(
-        "../../../../../apps/rust-api/assets/cve-attribution.json",
-        import.meta.url,
-      ),
-    ),
-    "utf8",
+/**
+ * The manifest the API serves (`apps/rust-api/assets/cve-attribution.json`).
+ * The package is mirrored to a public repository without the monorepo, so the
+ * tests that read it skip there instead of failing.
+ */
+const MANIFEST_PATH = fileURLToPath(
+  new URL(
+    "../../../../../apps/rust-api/assets/cve-attribution.json",
+    import.meta.url,
   ),
+);
+const hasManifest = existsSync(MANIFEST_PATH);
+const manifest = (
+  hasManifest
+    ? JSON.parse(readFileSync(MANIFEST_PATH, "utf8"))
+    : { notices: [], sources: {} }
 ) as {
   notices: Array<{ id: string; text: string; licence: string | null }>;
   sources: Record<string, { name: string }>;
@@ -150,19 +155,24 @@ describe("projectCve", () => {
     expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(4096);
   });
 
-  it("carries the API's attribution: its notices, its sources and what is restricted", () => {
-    const p = projectCve(
-      { ...enriched, attribution: apiAttribution(2031) },
-      "CVE-2021-44228",
-    );
-    expect(p.attribution.notice).toBe(
-      `${CVE_DESIGNATION.replace("{year}", "2031")} ${CVE_LICENCE}`,
-    );
-    // Capped: the full list is at /cve/attribution.
-    expect(p.attribution.sources).toHaveLength(10);
-    expect(p.attribution.sources).toContain("CVE Program");
-    expect(p.attribution.restricted).toEqual(["OpenCVE (opencveTitle, title)"]);
-  });
+  it.skipIf(!hasManifest)(
+    "carries the API's attribution: its notices, its sources and what is restricted",
+    () => {
+      const p = projectCve(
+        { ...enriched, attribution: apiAttribution(2031) },
+        "CVE-2021-44228",
+      );
+      expect(p.attribution.notice).toBe(
+        `${CVE_DESIGNATION.replace("{year}", "2031")} ${CVE_LICENCE}`,
+      );
+      // Capped: the full list is at /cve/attribution.
+      expect(p.attribution.sources).toHaveLength(10);
+      expect(p.attribution.sources).toContain("CVE Program");
+      expect(p.attribution.restricted).toEqual([
+        "OpenCVE (opencveTitle, title)",
+      ]);
+    },
+  );
 
   it("never reports the retired ZeroDayClock fields", () => {
     // NOT NULL DEFAULT false since the source died on 2026-09-16: a CVE
@@ -184,159 +194,165 @@ describe("projectCve", () => {
     );
   });
 
-  it("carries affected packages and vendor advisories, capped, with the totals", () => {
-    const affectedPackages = Array.from({ length: 30 }, (_, i) => ({
-      ecosystem: "Ubuntu:22.04:LTS",
-      package: `liblog4j2-java-${i}`,
-      introduced: "0",
-      fixed: i % 2 ? null : "2.17.1-0ubuntu1",
-      osvId: `UBUNTU-CVE-2021-44228-${i}`,
-      source: "osv",
-      sourceLicense: "CC-BY-4.0",
-    }));
-    const vendorAdvisories = Array.from({ length: 12 }, (_, i) => ({
-      advisoryId: `RHSA-2021:${5000 + i}`,
-      publisher: "Red Hat",
-      title: `Important: log4j security update ${"x".repeat(200)}`,
-      url: `https://access.redhat.com/errata/RHSA-2021:${5000 + i}`,
-      productStatus: { known_affected: ["a", "b"] },
-      publishedAt: "2021-12-14T00:00:00+00:00",
-      updatedAt: "2021-12-15T00:00:00+00:00",
-      source: "csaf-redhat",
-      sourceLicense: "CC-BY-4.0",
-    }));
-    const p = projectCve(
-      {
-        ...enriched,
-        description: "d".repeat(2000),
-        affectedPackages: [{ ecosystem: "npm" }, ...affectedPackages],
-        vendorAdvisories,
-        // Every manifest source credited: the largest attribution block.
-        attribution: apiAttribution(),
-        references: Array.from({ length: 12 }, (_, i) => ({
-          source: `source-${i}`,
-          url: `https://example.org/a/very/long/reference/path/${"x".repeat(60)}/${i}`,
-        })),
-        // The CNA's block at its largest: long names, many ranges.
-        cnaAffected: Array.from({ length: 20 }, (_, i) => ({
-          vendor: `Vendor ${"v".repeat(60)} ${i}`,
-          product: `Product ${"p".repeat(60)}`,
-          packageName: `package-${"k".repeat(60)}`,
-          defaultStatus: "unaffected",
-          versions: Array.from({ length: 10 }, (_, j) => ({
-            status: "affected",
-            version: `${j}.0.0-${"r".repeat(30)}`,
-            lessThan: `${j}.9.9-${"r".repeat(30)}`,
-            versionType: "semver",
+  it.skipIf(!hasManifest)(
+    "carries affected packages and vendor advisories, capped, with the totals",
+    () => {
+      const affectedPackages = Array.from({ length: 30 }, (_, i) => ({
+        ecosystem: "Ubuntu:22.04:LTS",
+        package: `liblog4j2-java-${i}`,
+        introduced: "0",
+        fixed: i % 2 ? null : "2.17.1-0ubuntu1",
+        osvId: `UBUNTU-CVE-2021-44228-${i}`,
+        source: "osv",
+        sourceLicense: "CC-BY-4.0",
+      }));
+      const vendorAdvisories = Array.from({ length: 12 }, (_, i) => ({
+        advisoryId: `RHSA-2021:${5000 + i}`,
+        publisher: "Red Hat",
+        title: `Important: log4j security update ${"x".repeat(200)}`,
+        url: `https://access.redhat.com/errata/RHSA-2021:${5000 + i}`,
+        productStatus: { known_affected: ["a", "b"] },
+        publishedAt: "2021-12-14T00:00:00+00:00",
+        updatedAt: "2021-12-15T00:00:00+00:00",
+        source: "csaf-redhat",
+        sourceLicense: "CC-BY-4.0",
+      }));
+      const p = projectCve(
+        {
+          ...enriched,
+          description: "d".repeat(2000),
+          affectedPackages: [{ ecosystem: "npm" }, ...affectedPackages],
+          vendorAdvisories,
+          // Every manifest source credited: the largest attribution block.
+          attribution: apiAttribution(),
+          references: Array.from({ length: 12 }, (_, i) => ({
+            source: `source-${i}`,
+            url: `https://example.org/a/very/long/reference/path/${"x".repeat(60)}/${i}`,
           })),
-          source: "cna",
-          sourceLicense: "CVE Terms of Use",
-        })),
-        // The longest module paths in the file run to 82 characters.
-        signals: [
-          {
-            source: "metasploit",
-            kind: "exploit_module",
-            value: {
-              count: 12,
-              modules: Array.from({ length: 10 }, (_, i) => ({
-                fullname: `exploit/windows/http/${"a_very_long_module_name_".repeat(3)}${i}`,
-                rank: 600,
-                rankLabel: "excellent",
-              })),
+          // The CNA's block at its largest: long names, many ranges.
+          cnaAffected: Array.from({ length: 20 }, (_, i) => ({
+            vendor: `Vendor ${"v".repeat(60)} ${i}`,
+            product: `Product ${"p".repeat(60)}`,
+            packageName: `package-${"k".repeat(60)}`,
+            defaultStatus: "unaffected",
+            versions: Array.from({ length: 10 }, (_, j) => ({
+              status: "affected",
+              version: `${j}.0.0-${"r".repeat(30)}`,
+              lessThan: `${j}.9.9-${"r".repeat(30)}`,
+              versionType: "semver",
+            })),
+            source: "cna",
+            sourceLicense: "CVE Terms of Use",
+          })),
+          // The longest module paths in the file run to 82 characters.
+          signals: [
+            {
+              source: "metasploit",
+              kind: "exploit_module",
+              value: {
+                count: 12,
+                modules: Array.from({ length: 10 }, (_, i) => ({
+                  fullname: `exploit/windows/http/${"a_very_long_module_name_".repeat(3)}${i}`,
+                  rank: 600,
+                  rankLabel: "excellent",
+                })),
+              },
             },
+          ],
+          externalIds: Array.from({ length: 40 }, (_, i) => ({
+            scheme: "USN",
+            id: `USN-${7000 + i}-1`,
+            relation: "bundle",
+            sources: ["osv-affected"],
+            url: `https://ubuntu.com/security/notices/USN-${7000 + i}-1`,
+            licenses: [],
+          })),
+          resolvedFrom: {
+            id: "GHSA-JFH8-C2JP-5V3Q",
+            scheme: "GHSA",
+            externalId: "GHSA-jfh8-c2jp-5v3q",
+            relation: "alias",
           },
-        ],
-        externalIds: Array.from({ length: 40 }, (_, i) => ({
-          scheme: "USN",
-          id: `USN-${7000 + i}-1`,
-          relation: "bundle",
-          sources: ["osv-affected"],
-          url: `https://ubuntu.com/security/notices/USN-${7000 + i}-1`,
-          licenses: [],
-        })),
-        resolvedFrom: {
-          id: "GHSA-JFH8-C2JP-5V3Q",
-          scheme: "GHSA",
-          externalId: "GHSA-jfh8-c2jp-5v3q",
-          relation: "alias",
         },
-      },
-      "CVE-2021-44228",
-    );
-    // The lists keep their room: the CNA block takes what is left.
-    expect(p.cnaAffectedTotal).toBe(20);
-    expect(p.cnaAffected?.length ?? 0).toBeLessThan(CNA_AFFECTED_MAX);
+        "CVE-2021-44228",
+      );
+      // The lists keep their room: the CNA block takes what is left.
+      expect(p.cnaAffectedTotal).toBe(20);
+      expect(p.cnaAffected?.length ?? 0).toBeLessThan(CNA_AFFECTED_MAX);
 
-    expect(p.identifiers?.bundle).toHaveLength(IDENTIFIERS_MAX);
-    expect(p.identifiers?.bundle?.[0]).toBe("USN-7000-1");
-    expect(p.identifiersTotal).toBe(40);
-    expect(p.resolvedFrom).toEqual({
-      id: "GHSA-JFH8-C2JP-5V3Q",
-      scheme: "GHSA",
-      relation: "alias",
-    });
-    expect(p.affectedPackages).toHaveLength(AFFECTED_PACKAGES_MAX);
-    expect(p.affectedPackages?.[0]).toEqual({
-      ecosystem: "Ubuntu:22.04:LTS",
-      package: "liblog4j2-java-0",
-      introduced: "0",
-      fixed: "2.17.1-0ubuntu1",
-    });
-    expect(p.affectedPackages?.[1]).not.toHaveProperty("fixed");
-    // The row without a package name is dropped, not counted.
-    expect(p.affectedPackagesTotal).toBe(30);
-    expect(p.vendorAdvisories).toHaveLength(VENDOR_ADVISORIES_MAX);
-    expect(p.vendorAdvisories?.[0]).toMatchObject({
-      publisher: "Red Hat",
-      id: "RHSA-2021:5000",
-      url: "https://access.redhat.com/errata/RHSA-2021:5000",
-    });
-    expect(p.vendorAdvisories?.[0]?.title?.length).toBe(100);
-    expect(p.vendorAdvisoriesTotal).toBe(12);
-    expect(p.exploitation?.metasploit).toBe(12);
-    // Every list full and the CNA block down to its count: the references
-    // give way, last first, and say how many there were.
-    expect(p.references.length).toBeGreaterThanOrEqual(1);
-    expect(p.references.length).toBeLessThan(REFERENCES_MAX);
-    expect(p.references[0]?.source).toBe("source-0");
-    expect(p.referencesTotal).toBe(REFERENCES_MAX);
-    expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(4096);
-  });
+      expect(p.identifiers?.bundle).toHaveLength(IDENTIFIERS_MAX);
+      expect(p.identifiers?.bundle?.[0]).toBe("USN-7000-1");
+      expect(p.identifiersTotal).toBe(40);
+      expect(p.resolvedFrom).toEqual({
+        id: "GHSA-JFH8-C2JP-5V3Q",
+        scheme: "GHSA",
+        relation: "alias",
+      });
+      expect(p.affectedPackages).toHaveLength(AFFECTED_PACKAGES_MAX);
+      expect(p.affectedPackages?.[0]).toEqual({
+        ecosystem: "Ubuntu:22.04:LTS",
+        package: "liblog4j2-java-0",
+        introduced: "0",
+        fixed: "2.17.1-0ubuntu1",
+      });
+      expect(p.affectedPackages?.[1]).not.toHaveProperty("fixed");
+      // The row without a package name is dropped, not counted.
+      expect(p.affectedPackagesTotal).toBe(30);
+      expect(p.vendorAdvisories).toHaveLength(VENDOR_ADVISORIES_MAX);
+      expect(p.vendorAdvisories?.[0]).toMatchObject({
+        publisher: "Red Hat",
+        id: "RHSA-2021:5000",
+        url: "https://access.redhat.com/errata/RHSA-2021:5000",
+      });
+      expect(p.vendorAdvisories?.[0]?.title?.length).toBe(100);
+      expect(p.vendorAdvisoriesTotal).toBe(12);
+      expect(p.exploitation?.metasploit).toBe(12);
+      // Every list full and the CNA block down to its count: the references
+      // give way, last first, and say how many there were.
+      expect(p.references.length).toBeGreaterThanOrEqual(1);
+      expect(p.references.length).toBeLessThan(REFERENCES_MAX);
+      expect(p.references[0]?.source).toBe("source-0");
+      expect(p.referencesTotal).toBe(REFERENCES_MAX);
+      expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(4096);
+    },
+  );
 
-  it("keeps every reference while the answer fits, the CNA block included", () => {
-    const references = Array.from({ length: 12 }, (_, i) => ({
-      source: `source-${i}`,
-      url: `https://example.org/a/very/long/reference/path/${"x".repeat(60)}/${i}`,
-    }));
-    const full = projectCve(
-      { ...enriched, attribution: apiAttribution(), references },
-      "CVE-2021-44228",
-    );
-    expect(full.references).toHaveLength(REFERENCES_MAX);
-    expect(full).not.toHaveProperty("referencesTotal");
-    // A CNA entry that fits takes the room left; the references keep theirs.
-    const withCna = projectCve(
-      {
-        ...enriched,
-        attribution: apiAttribution(),
-        references,
-        cnaAffected: [
-          {
-            vendor: "Apache Software Foundation",
-            product: "Apache Log4j2",
-            versions: [
-              { status: "affected", version: "2.0", lessThan: "2.15.0" },
-            ],
-          },
-        ],
-      },
-      "CVE-2021-44228",
-    );
-    expect(withCna.cnaAffected).toHaveLength(1);
-    expect(withCna.references).toHaveLength(REFERENCES_MAX);
-    expect(withCna).not.toHaveProperty("referencesTotal");
-  });
+  it.skipIf(!hasManifest)(
+    "keeps every reference while the answer fits, the CNA block included",
+    () => {
+      const references = Array.from({ length: 12 }, (_, i) => ({
+        source: `source-${i}`,
+        url: `https://example.org/a/very/long/reference/path/${"x".repeat(60)}/${i}`,
+      }));
+      const full = projectCve(
+        { ...enriched, attribution: apiAttribution(), references },
+        "CVE-2021-44228",
+      );
+      expect(full.references).toHaveLength(REFERENCES_MAX);
+      expect(full).not.toHaveProperty("referencesTotal");
+      // A CNA entry that fits takes the room left; the references keep theirs.
+      const withCna = projectCve(
+        {
+          ...enriched,
+          attribution: apiAttribution(),
+          references,
+          cnaAffected: [
+            {
+              vendor: "Apache Software Foundation",
+              product: "Apache Log4j2",
+              versions: [
+                { status: "affected", version: "2.0", lessThan: "2.15.0" },
+              ],
+            },
+          ],
+        },
+        "CVE-2021-44228",
+      );
+      expect(withCna.cnaAffected).toHaveLength(1);
+      expect(withCna.references).toHaveLength(REFERENCES_MAX);
+      expect(withCna).not.toHaveProperty("referencesTotal");
+    },
+  );
 
   it("counts the Metasploit modules a record's signal lists", () => {
     const p = projectCve(
@@ -528,7 +544,7 @@ describe("projectRecentCves", () => {
 });
 
 describe("attribution constants", () => {
-  it("copy the manifest the API serves", () => {
+  it.skipIf(!hasManifest)("copy the manifest the API serves", () => {
     const mitre = manifest.notices.find((n) => n.id === "cve-program")!;
     const nvd = manifest.notices.find((n) => n.id === "nvd")!;
     expect(CVE_DESIGNATION).toBe(mitre.text);
@@ -536,14 +552,17 @@ describe("attribution constants", () => {
     expect(NVD_NOTICE).toBe(nvd.text);
   });
 
-  it("keeps the notices once on a list, without the sources", () => {
-    const list = projectAttribution(apiAttribution());
-    expect(list.sources).toBeUndefined();
-    expect(list.restricted).toEqual(["OpenCVE (opencveTitle, title)"]);
-    expect(projectAttribution(undefined).notice).toContain(
-      "MITRE hereby grants",
-    );
-  });
+  it.skipIf(!hasManifest)(
+    "keeps the notices once on a list, without the sources",
+    () => {
+      const list = projectAttribution(apiAttribution());
+      expect(list.sources).toBeUndefined();
+      expect(list.restricted).toEqual(["OpenCVE (opencveTitle, title)"]);
+      expect(projectAttribution(undefined).notice).toContain(
+        "MITRE hereby grants",
+      );
+    },
+  );
 });
 
 describe("get_cve: the CNA's declared products", () => {

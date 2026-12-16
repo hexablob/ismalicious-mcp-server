@@ -5,7 +5,7 @@ All notable changes to `@ismalicious/mcp-server` will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.11.0] - Unreleased
+## [0.11.0] - 2026-12-16
 
 ### Added
 
@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the tools only the website serves. Without it they went to `baseUrl`,
   the Rust host's internal address, which has no such route.
 
-## [0.10.0] - Unreleased
+## [0.10.0] - 2026-11-21
+
+Not published on its own: first shipped on npm in 0.11.0.
 
 ### Added
 
@@ -85,7 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `check_url` and `scan_before_use` are unchanged: they return the gate's
   `block | warn | allow` decision.
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-11-16
+
+Not published on its own: first shipped on npm in 0.11.0.
 
 ### Added
 
