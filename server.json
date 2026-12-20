@@ -3,14 +3,14 @@
   "name": "com.ismalicious/mcp-server",
   "title": "isMalicious threat intelligence for AI agents",
   "description": "IP, domain, URL, hash, email, phone reputation; CVEs; YARA/Sigma rules; injection and email scans",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "websiteUrl": "https://ismalicious.com/mcp?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@ismalicious/mcp-server",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "transport": {
         "type": "stdio"
       },

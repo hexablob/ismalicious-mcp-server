@@ -1,0 +1,90 @@
+name: Publish MCP server to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact package version already on main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-npm-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'hexablob/ismalicious-mcp-server' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      checksum: ${{ steps.pack.outputs.checksum }}
+      artifact_id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+      - name: Check release coordinates
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          node scripts/check-version.mjs --expect "$VERSION"
+          node -e "require('node:assert/strict').equal(require('./package.json').name, '@ismalicious/mcp-server')"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run smoke
+      - name: Prepare the tested tarball
+        id: pack
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm pack --ignore-scripts
+          mv "ismalicious-mcp-server-$VERSION.tgz" package.tgz
+          echo "checksum=$(sha256sum package.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: archive
+        with:
+          name: mcp-package
+          path: package.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: github.repository == 'hexablob/ismalicious-mcp-server' && github.ref == 'refs/heads/main'
+    environment: npm-publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+      - name: Publish only this run's tarball using npm trusted publishing
+        env:
+          CHECKSUM: ${{ needs.build.outputs.checksum }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$CHECKSUM" =~ ^[a-f0-9]{64}$ ]]
+          echo "$CHECKSUM  package.tgz" | sha256sum --check
+          tar -xOzf package.tgz package/package.json | jq -e --arg v "$VERSION" '
+            .name == "@ismalicious/mcp-server" and
+            .version == $v and
+            .repository.url == "git+https://github.com/hexablob/ismalicious-mcp-server.git" and
+            (.publishConfig.registry // "https://registry.npmjs.org/") == "https://registry.npmjs.org/"'
+          npm publish ./package.tgz --access public --ignore-scripts --provenance --registry=https://registry.npmjs.org/
