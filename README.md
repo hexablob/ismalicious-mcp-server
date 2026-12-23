@@ -1,4 +1,6 @@
 # @ismalicious/mcp-server
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-hexablob-ismalicious-mcp-server-e78fc358/badge.svg)](https://www.tensorblock.co/mcp/servers/github-hexablob-ismalicious-mcp-server-e78fc358)
+
 
 A zero-dependency [Model Context Protocol](https://modelcontextprotocol.io)
 server that gives an AI agent isMalicious threat intelligence: reputation
