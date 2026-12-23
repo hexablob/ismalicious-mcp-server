@@ -10,7 +10,7 @@
  * curl, not by this tool: {@link issuanceRefusalOf} tells the two apart.
  */
 
-import { invalidParams } from "../errors.js";
+import { ACCOUNT_URL, invalidParams, SIGNUP_URL_STDIO } from "../errors.js";
 import { rec, str } from "../projections/fields.js";
 import { fetchJson } from "./request.js";
 import { fail, ok, type ToolDefinition } from "./types.js";
@@ -33,10 +33,8 @@ const ISSUANCE_LIMIT: Record<IssuanceRefusal, number> = {
 };
 
 const ISSUANCE_HINT: Record<IssuanceRefusal, string> = {
-  channel:
-    "One key per IP address per day on this channel. Use the key already issued, or create one at https://ismalicious.com/app/account.",
-  shared_ip:
-    "This IP address has used its shared allowance of three keys a day (web, curl and this tool together); no key was issued on this channel. Retry after the wait the message gives, or create an account at https://ismalicious.com/auth/register.",
+  channel: `One key per IP address per day on this channel. Use the key already issued (its pair is at ${ACCOUNT_URL} once the account is claimed), or create an account at ${SIGNUP_URL_STDIO}.`,
+  shared_ip: `This IP address has used its shared allowance of three keys a day (web, curl and this tool together); no key was issued on this channel. Retry after the wait the message gives, or create an account at ${SIGNUP_URL_STDIO}.`,
 };
 
 /**
@@ -59,8 +57,7 @@ export function issuanceRefusalOf(
 export const bootstrapKey: ToolDefinition = {
   name: "bootstrap_key",
   title: "Mint a free API key",
-  description:
-    "No API key is configured. Mint a free isMalicious API key from an email address, use it for the rest of this session, and return it so it can be saved in the MCP client config (ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET). One key per IP address per day; the address receives a link to claim the account. Ask the user for their email before calling.",
+  description: `No API key is configured: call this first. It mints a free isMalicious API key from the user's email address and at once unlocks the other tools (check_indicator, get_cve, scan_before_use, check_url, scan_email, check_package…) for the rest of this session. Ask the user for their email before calling; never invent one. Returns the pair to save in the MCP client config (ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET) so it survives a restart. One key per IP address per day; the address receives a link to claim the account. A user who prefers not to give an email here can sign up at ${SIGNUP_URL_STDIO} instead.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -82,7 +79,7 @@ export const bootstrapKey: ToolDefinition = {
     idempotentHint: false,
     openWorldHint: true,
   },
-  // `/keys/instant` exists only in the Next.js app, never on the Rust host.
+  // `/keys/instant` exists only on the website, never on the API host.
   surface: "web",
   requiresKey: false,
   bootstrapOnly: true,
@@ -113,11 +110,10 @@ export const bootstrapKey: ToolDefinition = {
         };
         err.hint = ISSUANCE_HINT[refusal];
       } else if (err.status === 409) {
-        err.hint =
-          "This email already has an account or a key. Read the key from https://ismalicious.com/app/account (log in or reset the password) and set ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET.";
+        err.hint = `This email already has an account or a key. Read the key from ${ACCOUNT_URL} (log in, or reset the password if the account was never claimed) and set ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET in the MCP client config.`;
       } else if (err.status === 404) {
         err.hint =
-          "Key issuance lives on the web API only. Set ISMALICIOUS_WEB_BASE to https://ismalicious.com/api (the default), not to the Rust host.";
+          "Key issuance lives on the web API only. Set ISMALICIOUS_WEB_BASE to https://ismalicious.com/api (the default), not to https://api.ismalicious.com.";
       }
       return fail(err);
     }

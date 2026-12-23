@@ -50,7 +50,7 @@ export interface UsageWindow {
 }
 
 /**
- * Quota state read off response headers. `apps/rust-api/src/auth/middleware.rs`
+ * Quota state read off response headers. The API
  * sets these on success and on 429 alike, so a client can track its budget
  * without a dedicated endpoint.
  */
@@ -128,7 +128,7 @@ function num(value: string | null): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-/** Read the quota headers the API sets (`auth/middleware.rs`). */
+/** Read the quota headers the API sets. */
 export function parseQuotaHeaders(headers: Headers): QuotaHeaders {
   const out: QuotaHeaders = {};
   const retry = num(headers.get("retry-after"));
@@ -598,7 +598,7 @@ export interface HttpClientConfig {
    * uses it to pass the caller's address on to the API.
    */
   extraHeaders?: Readonly<Record<string, string>>;
-  /** Replaces `ismalicious-mcp/<version>`; must keep that token for Rust. */
+  /** Replaces `ismalicious-mcp/<version>`; must keep that token for the API. */
   userAgent?: string;
   defaultTimeoutMs?: number;
   /** Called with the quota headers of every response, for the quota resource. */
@@ -611,8 +611,8 @@ export interface HttpClientConfig {
 
 /**
  * Path the pre-warm request opens the connection with. `/health` is public
- * and unmetered on both hosts: the Next.js route (`app/api/health`) runs no
- * auth or rate-limit middleware, and Rust serves it from `public_routes` with
+ * and unmetered on both hosts: the website's route runs no
+ * auth or rate-limit middleware, and the API serves it with
  * a 5 s cache. A GET, not a HEAD: a bodiless HEAD answer without
  * Content-Length leaves Node unable to reuse the socket, which would throw
  * the warmed connection away; the body is ~150 bytes.
@@ -620,7 +620,7 @@ export interface HttpClientConfig {
 export const PREWARM_PATH = "/health";
 export const PREWARM_TIMEOUT_MS = 5_000;
 /**
- * Its own product token, not `ismalicious-mcp/…`: Rust counts every request
+ * Its own product token, not `ismalicious-mcp/…`: the API counts every request
  * with the MCP User-Agent in `mcp_tool_*`, and a connection warm-up is not a
  * tool call.
  */

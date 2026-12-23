@@ -19,9 +19,8 @@
  *   email and phone support — which answers an address with a domain miss —
  *   is caught instead of relayed as a clean verdict.
  *
- * The email and phone rules mirror `parse_email` and `phone_digits` in
- * `apps/rust-api/src/domain/contact_indicators/` (the API contract of
- * 2026-09-30), so both sides type the same string the same way. The domain
+ * The email and phone rules mirror the API's own (its
+ * contract of 2026-09-30), so both sides type the same string the same way. The domain
  * kind is an allowlist, not what is left: a value that is not dotted
  * hostname labels is refused, never sent as a domain. Pure: no I/O, no
  * dependency beyond `node:net` and `node:url`.
@@ -688,7 +687,7 @@ function isVanityNumber(value: string): boolean {
   );
 }
 
-/** ASCII-only lowercasing, byte for byte what Rust's `to_ascii_lowercase` does. */
+/** ASCII-only lowercasing, byte for byte what the API does. */
 function asciiLower(s: string): string {
   return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }

@@ -1,6 +1,6 @@
 {
   "name": "@ismalicious/mcp-server",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "MCP server for isMalicious threat intelligence \u2014 reputation verdicts for IPs, domains, URLs, file hashes, email addresses, phone numbers and breached passwords, malicious packages and compromised releases, CVE lookups (CVSS, EPSS, KEV), the CVEs exploited in the wild, vulnerability monitoring of a website or a lockfile, YARA and Sigma rule search, the isinjected prompt-injection gate for AI agents and email-message scanning for phishing and malware",
   "mcpName": "com.ismalicious/mcp-server",
   "keywords": [

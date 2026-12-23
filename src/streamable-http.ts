@@ -2,8 +2,7 @@
  * The remote transport: MCP Streamable HTTP (revisions 2025-03-26 and
  * 2025-06-18) on web-standard `Request` / `Response`, so any Node 18+ HTTP
  * framework can mount it. isMalicious serves it at
- * `https://api.ismalicious.com/mcp` (the edge forwards that path to
- * `apps/web/app/api/mcp/route.ts`; `docker/edge/api-mcp-location.conf`).
+ * `https://api.ismalicious.com/mcp`.
  *
  * Stateless by design. Every POST carries one JSON-RPC message (or a
  * 2025-03-26 batch, run in order) and gets one `application/json` answer;
@@ -11,11 +10,11 @@
  * the spec allows. Nothing the server does needs a session: the tool list is
  * fixed and the caller's key arrives with every request. What a session would
  * have bought, the shared state gives back across requests: the result cache
- * (keyed on who asks, so safe across callers) and the keys Rust accepted.
+ * (keyed on who asks, so safe across callers) and the keys the API accepted.
  *
  * Without a key, the endpoint still answers what a directory crawler asks
  * (`initialize`, `tools/list`, `ping`); anything that would reach the API needs
- * one, in the header Rust already reads: `Authorization: Bearer
+ * one, in the header the API already reads: `Authorization: Bearer
  * <apiKey>:<apiSecret>` (or its base64, `Basic`, `X-API-KEY`). A key that is
  * sent is checked once against `GET /gate/quota`, which bills nothing, and the
  * answer is kept a few minutes: a client that opens a session per tool call
@@ -43,7 +42,7 @@ import { SERVER_VERSION } from "./version.js";
 
 /**
  * Above `/mail/scan`'s own limit (14 MiB), so `scan_email` keeps its 10 Mi
- * characters. The host must let a body this size reach the handler: Next's
+ * characters. The host must let a body this size reach the handler: the website's
  * proxy keeps only the first 10 MiB, which is why `/api/mcp` is outside its
  * matcher.
  */
@@ -62,21 +61,21 @@ export const ANONYMOUS_MAX_BODY_BYTES = 64 * 1024;
  * process serves. The per-request cap bounds one body; without this, an
  * accepted key could hold any number of 15 MiB bodies in the memory of the
  * process that also serves the website, on calls (`ping`, `tools/list`) that
- * never reach Rust and so are never rate limited.
+ * never reach the API and so are never rate limited.
  */
 export const BODY_BUDGET_BYTES = 256 * 1024 * 1024;
 /** Seconds a request refused for the body budget is told to wait. */
 export const BODY_BUDGET_RETRY_AFTER_S = 5;
 /** One process serves every caller from this cache; ~1 000 projections. */
 export const SHARED_CACHE_ENTRIES = 1_000;
-/** Product token Rust counts as MCP (`infra/client.rs`), plus the transport. */
+/** Product token the API counts as MCP, plus the transport. */
 export const REMOTE_USER_AGENT = `ismalicious-mcp/${SERVER_VERSION} (streamable-http)`;
 /**
- * Its own token, as the pre-warm has: Rust counts every request carrying the
+ * Its own token, as the pre-warm has: the API counts every request carrying the
  * MCP User-Agent in `mcp_tool_*`, and a key check is not a tool call.
  */
 export const KEY_CHECK_USER_AGENT = `ismalicious-mcp-keycheck/${SERVER_VERSION}`;
-/** How long a key Rust accepted is taken as valid without asking again. */
+/** How long a key the API accepted is taken as valid without asking again. */
 export const KEY_CHECK_TTL_MS = 5 * 60_000;
 /**
  * Tool deadlines a remote caller gets, under the edge's own read timeout.
@@ -143,10 +142,9 @@ export interface StreamableHttpOptions {
   http?: HttpClient;
   /**
    * Base of the tools only the website serves (`surface: "web"`:
-   * `check_package`, whose `/check/package` is a Next.js route Rust does not
-   * have). Defaults to `baseUrl`, which is the Rust host's internal address
-   * on ismalicious.com: there such a tool would 404. The website passes its
-   * own loopback (`/api/mcp`).
+   * `check_package`, whose `/check/package` is a website route the API does not
+   * have). Defaults to `baseUrl`, which on ismalicious.com is an address
+   * without that route: the website passes its own.
    */
   webBaseUrl?: string;
   /** Client for the web-surface tools (tests); defaults to `http`. */
@@ -160,11 +158,36 @@ export interface StreamableHttpOptions {
   allowedTools?: readonly string[];
   /** Instructions captured by clients registering a narrower tool profile. */
   serverInstructions?: string;
+  /**
+   * Told what each parsed request asked for, once per POST whose body is
+   * valid JSON-RPC, before any refusal of a tool call without a key (so the
+   * host can count the attempt). For usage measurement: it receives names
+   * only, never arguments or the credential. Called synchronously; whatever
+   * it throws is swallowed, and anything slow belongs in a deferred task.
+   */
+  onRequest?: (summary: RemoteRequestSummary) => void;
   now?: () => Date;
 }
 
+/** One JSON-RPC request of a POST, as `onRequest` sees it. */
+export interface RemoteMessageSummary {
+  /** The JSON-RPC method, at most 64 characters. */
+  method: string;
+  /** `tools/call` only: `params.name` as sent, at most 64 characters. */
+  tool?: string;
+  /** `initialize` only: `params.clientInfo.name`, at most 64 characters. */
+  clientName?: string;
+}
+
+/** What one POST asked for: its requests (notifications left out). */
+export interface RemoteRequestSummary {
+  /** A key pair was sent and the API did not refuse it. */
+  keyed: boolean;
+  messages: RemoteMessageSummary[];
+}
+
 /**
- * Dispatch state, plus the keys Rust accepted (identity → valid until, ms)
+ * Dispatch state, plus the keys the API accepted (identity → valid until, ms)
  * and the bytes the bodies being read have reserved from the body budget.
  */
 export interface RemoteSharedState extends SharedDispatchState {
@@ -249,7 +272,7 @@ function unauthorized(message: string, tokenSent: boolean): Response {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
-/** `apiKey:apiSecret` from one candidate, as Rust parses it (`auth/mod.rs`). */
+/** `apiKey:apiSecret` from one candidate, as the API parses it. */
 function parsePair(candidate: string): string | null {
   const value = candidate.trim();
   if (value.length === 0 || value.length > MAX_CREDENTIAL_CHARS) return null;
@@ -259,7 +282,7 @@ function parsePair(candidate: string): string | null {
       const colon = decoded.indexOf(":");
       if (colon > 0 && colon < decoded.length - 1) return decoded;
     } catch {
-      // Not UTF-8: Rust falls through to the raw form too.
+      // Not UTF-8: the API falls through to the raw form too.
     }
   }
   const colon = value.indexOf(":");
@@ -269,7 +292,7 @@ function parsePair(candidate: string): string | null {
 /**
  * The `X-API-KEY` value (base64 of `apiKey:apiSecret`) for a credential
  * given raw or already encoded, or `null` when it is neither. One canonical
- * form matters beyond Rust: the shared cache keys on it, so the two
+ * form matters beyond the API: the shared cache keys on it, so the two
  * spellings of one key must land on the same entries.
  */
 export function normalizeCredential(raw: string): string | null {
@@ -278,9 +301,9 @@ export function normalizeCredential(raw: string): string | null {
 }
 
 /**
- * The caller's credential, in Rust's order (`auth/middleware.rs`): a
+ * The caller's credential, in the API's order: a
  * non-empty `X-API-KEY`, then `Authorization: Bearer`, or `Basic` whose token
- * is the credential. For these forms Rust parses the value exactly as
+ * is the credential. For these forms the API parses the value exactly as
  * `normalizeCredential` does, so the canonical value it forwards names the
  * same key. The legacy Basic form whose password carries the credential
  * (TAXII clients) is not read here. `undefined` when nothing was sent, `null`
@@ -443,6 +466,37 @@ function classify(value: unknown): Message {
   return { kind: "invalid", id: validId(value.id) ? value.id : null };
 }
 
+const SUMMARY_MAX_CHARS = 64;
+
+function bounded(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0
+    ? value.slice(0, SUMMARY_MAX_CHARS)
+    : undefined;
+}
+
+/** The requests of a POST by name, for `onRequest`. */
+function summarize(messages: readonly Message[]): RemoteMessageSummary[] {
+  const out: RemoteMessageSummary[] = [];
+  for (const m of messages) {
+    if (m.kind !== "request") continue;
+    const { method, params } = m.request;
+    const summary: RemoteMessageSummary = {
+      method: method.slice(0, SUMMARY_MAX_CHARS),
+    };
+    if (isRecord(params)) {
+      if (method === "tools/call") {
+        const tool = bounded(params.name);
+        if (tool) summary.tool = tool;
+      } else if (method === "initialize" && isRecord(params.clientInfo)) {
+        const clientName = bounded(params.clientInfo.name);
+        if (clientName) summary.clientName = clientName;
+      }
+    }
+    out.push(summary);
+  }
+  return out;
+}
+
 function isInitialize(messages: readonly Message[]): boolean {
   return messages.some(
     (m) => m.kind === "request" && m.request.method === "initialize",
@@ -450,14 +504,25 @@ function isInitialize(messages: readonly Message[]): boolean {
 }
 
 /** A request that could reach the API (notifications never do). */
+/**
+ * Methods refused with a 401 without a key. A `tools/call` is not one of
+ * them: the server answers it with a tool result saying how to get a key
+ * (`createServer`, remote mode), without calling the API. An HTTP 401 there
+ * made OAuth-capable clients (Claude Code, VS Code, Cursor, the MCP SDKs)
+ * try an OAuth discovery this endpoint does not serve to them, and show its
+ * failure ("HTTP 503 trying to load OAuth metadata") in place of the hint.
+ */
 function needsKey(messages: readonly Message[]): boolean {
   return messages.some(
-    (m) => m.kind === "request" && !ANONYMOUS_METHODS.has(m.request.method),
+    (m) =>
+      m.kind === "request" &&
+      m.request.method !== "tools/call" &&
+      !ANONYMOUS_METHODS.has(m.request.method),
   );
 }
 
 /**
- * Whether Rust refuses the key (401), from the shared state when it said yes
+ * Whether the API refuses the key (401), from the shared state when it said yes
  * recently. An outage or a timeout is not the caller's fault and does not
  * fail the request: the tool calls report it.
  */
@@ -478,7 +543,7 @@ async function keyRefused(
       checked.delete(identity);
       return true;
     }
-    // Any other answer below 500 came after Rust authenticated the key (a
+    // Any other answer below 500 came after the API authenticated the key (a
     // 429 or a 403 is about the plan or the burst, not the key), so it is
     // remembered too: re-checking would only add to that burst counter.
     if (res.status < 500) {
@@ -630,8 +695,19 @@ export async function handleStreamableHttp(
     );
   }
 
+  if (options.onRequest) {
+    try {
+      options.onRequest({
+        keyed: credential !== undefined,
+        messages: summarize(messages),
+      });
+    } catch {
+      // Measurement never fails a request.
+    }
+  }
+
   if (credential === undefined && needsKey(messages)) {
-    return unauthorized("An API key is required to call a tool.", false);
+    return unauthorized("An API key is required for this method.", false);
   }
 
   const server = createServer({

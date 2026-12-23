@@ -3,21 +3,21 @@
   "name": "com.ismalicious/mcp-server",
   "title": "isMalicious threat intelligence for AI agents",
   "description": "IP, domain, URL, hash, email, phone reputation; CVEs; YARA/Sigma rules; injection and email scans",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "websiteUrl": "https://ismalicious.com/mcp?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@ismalicious/mcp-server",
-      "version": "0.11.1",
+      "version": "0.12.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "ISMALICIOUS_API_KEY",
-          "description": "API key from https://ismalicious.com/app/account?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server. Optional: without it the server starts in bootstrap mode and offers bootstrap_key.",
+          "description": "API key. Optional: without it the server starts in bootstrap mode and offers bootstrap_key, which mints a free key from your email address. Existing account: https://ismalicious.com/app/account?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server - free account: https://ismalicious.com/auth/register?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server",
           "isRequired": false,
           "isSecret": true
         },
@@ -67,7 +67,7 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer <apiKey>:<apiSecret>, the key pair from https://ismalicious.com/app/account?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server. Every tool but check_password_exposure (local only) and bootstrap_key.",
+          "description": "Bearer <apiKey>:<apiSecret>. Without it, tools are listed and every call answers with the steps to a key. A free pair in one request: curl -d \"email=you@example.com\" https://ismalicious.com/api/keys/instant - free account: https://ismalicious.com/auth/register?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server - existing account: https://ismalicious.com/app/account?utm_source=mcp-registry&utm_medium=registry&utm_campaign=mcp-server",
           "isRequired": true,
           "isSecret": true
         }

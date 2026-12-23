@@ -7,21 +7,26 @@
  * reported under `infrastructure` — what the entity is known as, never a
  * verdict — so a Microsoft 365 range or a Tor exit is not sent to review.
  *
- * The verdict ladder starts from the one `verdict_from_doc` applies in
- * `apps/rust-api/src/api/gate.rs`: what the gate calls malicious or
- * suspicious, this tool calls so too. It goes one rung further: an
- * indicator a threat source cites with zeroed reputation counts reads
- * `suspicious` here (`malicious` at the high and critical levels) where the
- * gate, and so `check_url`, says `clean`. Where the gate says `clean` for an
- * indicator no threat source cites, this tool says `not_listed` and advises
- * `unverified`, never `allow`: the site writes « Not listed » there, and not being listed is not
- * evidence of safety (owner decision D-03, 2026-11-20, from 0.10.0).
- * `headline` and `recommendedAction` are the
- * `{summary, confidence, recommendedAction}` shape of `apps/web/lib/analyze-llm.ts`
- * without the LLM: deterministic, and relayable into Slack as-is.
+ * `recommendedAction` is the API's own (`evidence.recommendedAction`, owner
+ * decision D-9, 2026-12-18; see `action.ts`), and `verdict` is a reading of
+ * it, never a second decision: until 0.12.0 this tool ran its own ladder and
+ * answered `block` where the API answered `escalate`. Where the API's ladder
+ * ends on `allow` (no threat source cites the indicator), this tool says
+ * `not_listed` and advises `unverified`: the site writes « Not listed »
+ * there, and not being listed is not evidence of safety (owner decision
+ * D-03, 2026-11-20). `malicious` and `risk.level` are the API's too.
+ * `headline` is the site's own summary of a check, written
+ * without a model: deterministic, and relayable into Slack as-is.
  */
 
 import { classifyIndicator } from "../indicators.js";
+import {
+  apiAction,
+  isCheckDocument,
+  relayedAction,
+  verdictForAction,
+  type RecommendedAction,
+} from "./action.js";
 import {
   arr,
   bool,
@@ -45,7 +50,7 @@ export type IndicatorType =
  * `clean` and `allow` were answered for `not_listed` until 0.9.0.
  */
 export type Verdict = "malicious" | "suspicious" | "not_listed" | "unknown";
-export type RecommendedAction = "block" | "review" | "unverified";
+export type { RecommendedAction } from "./action.js";
 
 /**
  * What the entity IS according to its non-threat listings (cloud range, Tor
@@ -222,60 +227,27 @@ function isUnseenHash(raw: Rec): boolean {
 }
 
 /**
- * The ladder of `gate.rs::verdict_from_doc`, so what `check_url` calls
- * malicious or suspicious this tool calls so too whenever the document
- * carries reputation counts. Below those rungs the gate says `clean`; this tool says
- * `not_listed`, and only when no threat source lists the indicator. One that
- * a threat source cites is never called not listed, with or without
- * reputation counts (older stored documents and partner samples carry none,
- * domains and IPs since VirusTotal left): the risk level decides between
- * malicious and suspicious, a fallback the gate does not have. Non-threat
- * listings alone (an Office 365 range, a Tor exit list) are not listed here,
- * as they are clean for the gate.
+ * The verdict word for the API's own action (`action.ts`): `block` is
+ * malicious; `escalate` and `review` are suspicious; `monitor` is suspicious
+ * when a threat source lists the indicator, not listed otherwise; `allow` is
+ * not listed.
  *
  * A hash no source has seen comes back as a full document with zeroed
- * counters and `lookupStatus: "unknown"`; the ladder alone would call it
- * not listed. It is unknown: nothing was there to list it or not.
+ * counters, `lookupStatus: "unknown"` and the action `review`; it is
+ * unknown: nothing was there to list it or not. A body that is not a check
+ * document, or that carries no action (a server older than Data Trust), is
+ * unknown too.
  *
- * A hash NSRL knows and a threat source also lists is never `malicious`:
- * NSRL says which software a file belongs to, not that it is safe, so the two
- * disagree. That is a case for an analyst (`suspicious`, `review`); `block`
- * would have an agent quarantine known software on the strength of one feed.
+ * A hash NSRL knows and a threat source also lists is never `block`: NSRL
+ * says which software a file belongs to, not that it is safe, so the two
+ * disagree. The API's ladder skips its `block` rung for it,
+ * which this tool applied on its own until 0.12.0.
  */
 export function verdictFromCheck(raw: Rec): Verdict {
-  const verdict = ladderVerdict(raw);
-  return raw.knownGood === true && verdict === "malicious"
-    ? "suspicious"
-    : verdict;
+  if (!isCheckDocument(raw) || isUnseenHash(raw)) return "unknown";
+  const threatListed = arr(raw.sources).some(isThreatListing);
+  return verdictForAction(apiAction(raw), threatListed);
 }
-
-function ladderVerdict(raw: Rec): Verdict {
-  const reputation = rec(raw.reputation);
-  const threatSources = arr(raw.sources).filter(isThreatListing);
-  const hasDoc =
-    reputation !== undefined ||
-    Array.isArray(raw.sources) ||
-    bool(raw.malicious) !== undefined;
-  if (!hasDoc) return "unknown";
-  if (raw.malicious === true) return "malicious";
-  if (isUnseenHash(raw)) return "unknown";
-  if (reputation) {
-    const repMalicious = num(reputation.malicious) ?? 0;
-    const repSuspicious = num(reputation.suspicious) ?? 0;
-    if (repMalicious > 0 || repSuspicious >= 5) return "malicious";
-    if (repSuspicious > 0) return "suspicious";
-  }
-  if (threatSources.length === 0) return "not_listed";
-  const level = (str(rec(raw.riskScore)?.level) ?? "").toLowerCase();
-  return level === "critical" || level === "high" ? "malicious" : "suspicious";
-}
-
-const ACTION: Record<Verdict, RecommendedAction> = {
-  malicious: "block",
-  suspicious: "review",
-  not_listed: "unverified",
-  unknown: "unverified",
-};
 
 export interface SourceEntry {
   name: string;
@@ -650,6 +622,10 @@ export function buildHeadline(
   indicator: string,
   verdict: Verdict,
   parts: {
+    /** The API's action as relayed: it words the suspicious headline. */
+    action?: RecommendedAction;
+    /** The API's risk level (`riskScore.level`). */
+    level?: string;
     hits: number;
     category?: string;
     riskScore?: number;
@@ -693,6 +669,24 @@ export function buildHeadline(
         const lists = parts.hits === 1 ? "lists" : "list";
         return `${indicator} is known software (NSRL), yet ${parts.hits} ${plural} ${lists} it; review before blocking${risk}${seen}${infra}${delisted}.`;
       }
+      if (parts.action === "escalate" || parts.action === "monitor") {
+        // The API's words: `escalate` is a high or critical level without the
+        // explicit flag `block` needs; `monitor` a listed indicator the bands
+        // left low.
+        const level =
+          parts.level ?? (parts.action === "monitor" ? "low" : "high");
+        const lead =
+          parts.hits > 0
+            ? `is listed by ${parts.hits} ${plural} at ${level} risk`
+            : `is rated ${level} risk without a threat listing`;
+        const advice =
+          parts.action === "escalate"
+            ? "escalate to an analyst before blocking"
+            : "monitor it";
+        return `${indicator} ${lead}; ${advice}${risk}${seen}${infra}${delisted}.`;
+      }
+      if (parts.hits === 0)
+        return `${indicator} is not listed by a threat source, yet its signals call for review${risk}${seen}${infra}${delisted}.`;
       return `${indicator} is flagged suspicious by ${parts.hits} ${plural}${risk}${seen}${infra}${delisted}.`;
     case "not_listed":
       // NSRL says what the file is, not that it is harmless (the hash page's
@@ -751,6 +745,7 @@ export function projectCheckIndicator(
   const maxSources = options.maxSources ?? 10;
   const type = detectIndicatorType(indicator, raw);
   const verdict = verdictFromCheck(raw);
+  const recommendedAction: RecommendedAction = relayedAction(apiAction(raw));
   const { threats, threatTotal, nonThreats } = projectSources(raw);
   const infrastructure = projectInfrastructure(raw, nonThreats, maxSources);
   const attribution = projectIndicatorAttribution(raw);
@@ -791,6 +786,8 @@ export function projectCheckIndicator(
   // A hash document carries no classification on the REST path; its family
   // (MalwareBazaar, ThreatFox) is the category an analyst would name.
   const headlineBase = buildHeadline(indicator, verdict, {
+    action: recommendedAction,
+    level: risk.level,
     hits: threatTotal,
     category: headlineCategory(primary) ?? headlineCategory(file?.family),
     riskScore: risk.score,
@@ -832,8 +829,8 @@ export function projectCheckIndicator(
     type,
     verdict,
     headline,
-    recommendedAction: ACTION[verdict],
-    malicious: verdict === "malicious",
+    recommendedAction,
+    malicious: raw.malicious === true,
     ...(lookupStatus ? { lookupStatus } : {}),
     ...(Object.keys(risk).length ? { risk } : {}),
     ...(reasons.length ? { reasons } : {}),

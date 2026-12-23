@@ -45,11 +45,9 @@ const RULE_ANSWER_BUDGET_BYTES = RULES_RESULT_MAX_BYTES - 512;
 export const RULE_DESCRIPTION_MAX_CHARS = 500;
 
 /**
- * The `notice` of `GET /rules/{kind}` (`RULES_LIST_NOTICE` in
- * `apps/rust-api/src/api/rules.rs`; owner-held, docs/detection-rule-feeds.md
- * §12). The single-rule route sends none, so its answer carries this text.
- * A copy: `detection-rules.test.ts` and the Rust test
- * `rules_notice_matches_the_mcp_copy` hold the two together.
+ * The `notice` of `GET /rules/{kind}` (owner-held). The single-rule route sends none, so its answer carries this text.
+ * A copy: `detection-rules.test.ts` and a test of
+ * the API hold the two together.
  */
 export const RULES_NOTICE =
   "Third-party rules, each under its own licence (see license and source). isMalicious grants no licence to them and gives no warranty that any use is permitted. The download carries NOTICE.md.";
@@ -261,7 +259,7 @@ export function projectRule(
 
 /**
  * The 403 of a caller without the rules, as a hint, from the offer the body
- * carries (`plan_refusal` in `apps/rust-api/src/api/rules.rs`): settle a
+ * carries: settle a
  * payment on hold, start the feed trial, or upgrade. /pricing only when the
  * body names no link.
  */
