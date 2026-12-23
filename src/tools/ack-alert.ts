@@ -3,7 +3,7 @@ import { projectAckedAlert } from "../projections/alerts.js";
 import { fetchJson } from "./request.js";
 import { fail, ok, type ToolDefinition } from "./types.js";
 
-/** What `PATCH /alerts/{id}` accepts (`update_status` in `api/alerts.rs`). */
+/** What `PATCH /alerts/{id}` accepts. */
 export const ACK_ALERT_STATUSES = ["ACKNOWLEDGED", "RESOLVED", "OPEN"] as const;
 
 /** A CUID2 or a UUID: no `/`, `.` or `?` can reach the path. */
@@ -46,9 +46,9 @@ export const ackAlert: ToolDefinition = {
     idempotentHint: true,
     openWorldHint: false,
   },
-  // Next's `/api/alerts` takes a browser session only; the Rust host takes
+  // The website's `/api/alerts` takes a browser session only; the API host takes
   // the key (`ToolSurface`).
-  surface: "rust",
+  surface: "keyed",
   requiresKey: true,
   timeoutMs: 10_000,
   async call(args, ctx) {

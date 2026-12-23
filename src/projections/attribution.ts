@@ -9,7 +9,7 @@
  *
  * The API sends them (`attribution` on `/cve` answers since 2026-10-31);
  * against an API that does not yet, the constants below stand in. They copy
- * `apps/rust-api/assets/cve-attribution.json`, and a test holds them to it.
+ * the API's own list, and a test holds them to it.
  */
 
 import { arr, isRec, rec, str } from "./fields.js";

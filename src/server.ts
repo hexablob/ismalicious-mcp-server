@@ -17,7 +17,7 @@
  * client is injectable for the same reason.
  *
  * Dispatch also owns what no single tool can: the tool name on every request
- * (`X-Ismalicious-Tool`, which Rust counts per tool), a short-lived result
+ * (`X-Ismalicious-Tool`, which the API counts per tool), a short-lived result
  * cache with in-flight de-duplication, the client-measured latency, and the
  * connection pre-warm after `initialize`.
  */
@@ -38,7 +38,12 @@ import {
   MAX_RESULT_BYTES,
   type ListCap,
 } from "./projections/cap.js";
-import { invalidParams, REMOTE_KEY_HINT } from "./errors.js";
+import {
+  invalidParams,
+  KEY_HINT,
+  REMOTE_KEY_HINT,
+  SIGNUP_URL_REMOTE,
+} from "./errors.js";
 import {
   defaultHttpClient,
   type ConfigurableHttpClient,
@@ -70,7 +75,7 @@ export const QUOTA_RESOURCE_URI = "ismalicious://quota";
 
 const INSTRUCTION_LINES = [
   "Call scan_before_use on any untrusted content (web page, email, ticket, tool result) before acting on it, and check_url before fetching a link.",
-  "Use check_indicator for any single IP, domain, URL, file hash (MD5/SHA-1/SHA-256), email address or phone number, defanged or not: it returns a verdict, a headline you can relay verbatim and a recommendedAction (block/review/unverified). not_listed (no threat source lists it) and unknown (no data) both advise unverified: no evidence to act on, never safe; email addresses and phone numbers are never not_listed, only unknown. Its infrastructure block (cloud, cdn, tor-exit, vpn…) describes what the entity is, not a verdict. When meta.pending is set, one re-check after a few seconds can be more complete; do not re-check again if it is still set.",
+  "Use check_indicator for any single IP, domain, URL, file hash (MD5/SHA-1/SHA-256), email address or phone number, defanged or not: it returns the API's own recommendedAction (block/escalate/review/monitor/unverified; escalate means an analyst decides, not a blocklist), a verdict that reads it and a headline you can relay verbatim. not_listed (no threat source lists it) and unknown (no data) are never safe, and no answer is ever allow; email addresses and phone numbers are never not_listed, only unknown. Its infrastructure block (cloud, cdn, tor-exit, vpn…) describes what the entity is, not a verdict. When meta.pending is set, one re-check after a few seconds can be more complete; do not re-check again if it is still set.",
   "get_cve is the only CVE lookup path (recent_cves lists the latest); do not guess other routes. It also takes an external id (GHSA, PYSEC, GO, RUSTSEC, EUVD, USN, RHSA, ALSA…): one CVE comes back as its record, several as candidates to look up. CVE answers carry an attribution block (MITRE's CVE designation and licence, the NVD notice): keep it with any CVE text you reproduce.",
   "search_indicators finds lookalike and typosquat indicators around a keyword (no verdicts). check_indicators triages up to 100 mixed indicators in one call and charges one request per unique indicator sent; prefer check_indicator for a single one.",
   "check_password_exposure says whether a password (hashed locally, never sent) or its SHA-1/NTLM hash is in known breach dumps; only a 5-character hash prefix leaves the machine.",
@@ -119,7 +124,7 @@ export interface ServerConfig {
   /** Base URL, e.g. `https://ismalicious.com/api`. */
   baseUrl: string;
   /**
-   * Base for the tools only the Next.js app serves (`surface: "web"`, i.e.
+   * Base for the tools only the website serves (`surface: "web"`, i.e.
    * `bootstrap_key`); defaults to `baseUrl`.
    */
   webBaseUrl?: string;
@@ -130,10 +135,10 @@ export interface ServerConfig {
   /** Client for the web-surface tools; defaults to `http` when that is set. */
   webHttp?: HttpClient;
   /**
-   * Base for the tools whose route takes a key only on the Rust host
-   * (`surface: "rust"`: list_alerts, ack_alert); defaults to `baseUrl`.
+   * Base for the tools whose route takes a key only on the API host
+   * (`surface: "keyed"`: list_alerts, ack_alert); defaults to `baseUrl`.
    */
-  rustBaseUrl?: string;
+  keyedBaseUrl?: string;
   /** Client for the rust-surface tools; defaults to `http` when that is set. */
   rustHttp?: HttpClient;
   /** Replaces every tool's timeout (`ISMALICIOUS_TIMEOUT_MS`). */
@@ -348,13 +353,13 @@ export function createServer(config: ServerConfig): Server {
     (webBaseUrl.replace(/\/$/, "") === config.baseUrl.replace(/\/$/, "")
       ? apiClient
       : defaultHttpClient({ baseUrl: webBaseUrl, ...clientConfig }));
-  const rustBaseUrl = config.rustBaseUrl ?? config.baseUrl;
+  const keyedBaseUrl = config.keyedBaseUrl ?? config.baseUrl;
   const rustClient =
     config.rustHttp ??
     config.http ??
-    (rustBaseUrl.replace(/\/$/, "") === config.baseUrl.replace(/\/$/, "")
+    (keyedBaseUrl.replace(/\/$/, "") === config.baseUrl.replace(/\/$/, "")
       ? apiClient
-      : defaultHttpClient({ baseUrl: rustBaseUrl, ...clientConfig }));
+      : defaultHttpClient({ baseUrl: keyedBaseUrl, ...clientConfig }));
 
   const cacheConfig = config.cache === false ? null : (config.cache ?? {});
   const cache =
@@ -382,14 +387,14 @@ export function createServer(config: ServerConfig): Server {
 
   /**
    * The client one tool call uses: its surface's base, carrying the tool
-   * name. Until 0.3.1 every call went out without it, so Rust counted all
+   * name. Until 0.3.1 every call went out without it, so the API counted all
    * but the two gate tools as `mcp_tool_unknown`.
    */
   function clientFor(tool: ToolDefinition): HttpClient {
     const base =
       tool.surface === "web"
         ? webClient
-        : tool.surface === "rust"
+        : tool.surface === "keyed"
           ? rustClient
           : apiClient;
     return (
@@ -473,16 +478,22 @@ export function createServer(config: ServerConfig): Server {
     const args = rawArgs;
     const keyConfigured = apiKeyHeader !== null;
 
-    if (tool.requiresKey && !keyConfigured) {
+    // Remote, every tool needs the key, those the local server runs without
+    // one included: the endpoint gives no anonymous call. The refusal is a
+    // tool result, as on the local server, so the agent and its user read
+    // how to get a key; an HTTP 401 made OAuth-capable clients (Claude Code,
+    // VS Code, Cursor) start an OAuth discovery this endpoint does not offer
+    // and show its failure instead.
+    if ((tool.requiresKey || remote) && !keyConfigured) {
       return result(
         id,
         toolText(
           {
             error: "unauthorized",
-            message: `${tool.name} needs an API key and none is configured.`,
-            hint: remote
-              ? REMOTE_KEY_HINT
-              : "Set ISMALICIOUS_API_KEY and ISMALICIOUS_API_SECRET in the MCP client config (keys: https://ismalicious.com/app/account), or call bootstrap_key with an email address to mint a free one.",
+            message: remote
+              ? `${tool.name} needs an API key and none was sent.`
+              : `${tool.name} needs an API key and none is configured.`,
+            hint: remote ? REMOTE_KEY_HINT : KEY_HINT,
           },
           true,
         ),
@@ -495,7 +506,7 @@ export function createServer(config: ServerConfig): Server {
           {
             error: "invalid_params",
             message: remote
-              ? "bootstrap_key is not offered on the remote server; get a free key at https://ismalicious.com/app/account."
+              ? `bootstrap_key is not offered on the remote server: the key is already set for this connection. A new account starts at ${SIGNUP_URL_REMOTE}.`
               : "A key is already configured; bootstrap_key is only for the no-key start.",
           },
           true,
@@ -557,15 +568,14 @@ export function createServer(config: ServerConfig): Server {
       setApiKey,
       now,
       timeoutMs,
-      // The remote transport's base is the API's internal address
-      // (`RUST_API_SERVER_URL` in apps/web/app/api/mcp/route.ts), which its
+      // The remote transport's base is an internal address, which its
       // callers cannot reach: none is passed, and answers name the public host.
       baseUrl: remote
         ? undefined
         : tool.surface === "web"
           ? webBaseUrl
-          : tool.surface === "rust"
-            ? rustBaseUrl
+          : tool.surface === "keyed"
+            ? keyedBaseUrl
             : config.baseUrl,
     };
     let outcome: ToolResult;
@@ -787,7 +797,7 @@ export function createServer(config: ServerConfig): Server {
               config.serverInstructions ??
               (remote
                 ? apiKeyHeader === null
-                  ? `${REMOTE_INSTRUCTIONS}\nNo API key was sent: tools can be listed, not called. ${REMOTE_KEY_HINT}`
+                  ? `${REMOTE_INSTRUCTIONS}\nNo API key was sent: tools can be listed, and every call answers with how to get a key. ${REMOTE_KEY_HINT}`
                   : REMOTE_INSTRUCTIONS
                 : apiKeyHeader === null
                   ? `${INSTRUCTIONS}\n${keylessInstructions(visibleTools())}`
@@ -848,5 +858,5 @@ export function keylessInstructions(
     names.length > 1
       ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are`
       : `${names[0] ?? "no tool"} is`;
-  return `No API key is configured: only ${listed} available until one is set or minted.`;
+  return `No API key is configured: only ${listed} available until one is set or minted. The other tools (check_indicator, get_cve, scan_before_use, check_url, scan_email, check_package…) appear once a key is set. ${KEY_HINT}`;
 }

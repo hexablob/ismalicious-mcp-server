@@ -8,11 +8,11 @@
  *   ISMALICIOUS_API_KEY           — your organization API key
  *   ISMALICIOUS_API_SECRET        — your organization API secret
  *   ISMALICIOUS_API_BASE          — optional, defaults to https://ismalicious.com/api
- *   ISMALICIOUS_WEB_BASE          — optional, base for bootstrap_key (a Next.js-only
+ *   ISMALICIOUS_WEB_BASE          — optional, base for bootstrap_key (a website-only
  *                                   route); defaults to ISMALICIOUS_API_BASE unless
- *                                   that is the Rust host, else https://ismalicious.com/api
+ *                                   that is the API host, else https://ismalicious.com/api
  *   (list_alerts and ack_alert go to https://api.ismalicious.com while
- *    ISMALICIOUS_API_BASE is the default: Next serves /alerts to a session only)
+ *    ISMALICIOUS_API_BASE is the default: the website serves /alerts to a session only)
  *   ISMALICIOUS_TIMEOUT_MS        — optional, replaces every tool's timeout
  *   ISMALICIOUS_TIMEOUT_<TOOL>_MS — optional, one tool's timeout; wins over the above
  *   ISMALICIOUS_CACHE_TTL_S       — optional, 0 turns the result cache off, N caps TTLs
@@ -27,6 +27,7 @@
 
 import { createInterface } from "node:readline";
 import {
+  resolveApiKeyHeader,
   resolveBases,
   resolveCache,
   resolvePrewarm,
@@ -42,31 +43,18 @@ function log(message: string): void {
   process.stderr.write(`${LOG_PREFIX}: ${message}\n`);
 }
 
-function resolveApiKeyHeader(): string | null {
-  const key = process.env.ISMALICIOUS_API_KEY;
-  const secret = process.env.ISMALICIOUS_API_SECRET;
-  if (!key || !secret) {
-    log(
-      "no ISMALICIOUS_API_KEY / ISMALICIOUS_API_SECRET; starting in bootstrap mode " +
-        "(only the tools that need no key, bootstrap_key among them, are available). Keys: https://ismalicious.com/app/account",
-    );
-    return null;
-  }
-  return Buffer.from(`${key}:${secret}`).toString("base64");
-}
-
 function write(message: unknown): void {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
 function main(): void {
   const env = process.env;
-  const { apiBase, webBase, rustBase } = resolveBases(env);
+  const { apiBase, webBase, keyedBase } = resolveBases(env);
   const server = createServer({
     baseUrl: apiBase,
     webBaseUrl: webBase,
-    rustBaseUrl: rustBase,
-    apiKeyHeader: resolveApiKeyHeader(),
+    keyedBaseUrl: keyedBase,
+    apiKeyHeader: resolveApiKeyHeader(env, log),
     timeoutOverrideMs: resolveTimeoutOverride(env, log),
     toolTimeoutsMs: resolveToolTimeouts(env, MCP_TOOLS, log),
     cache: resolveCache(env, log),

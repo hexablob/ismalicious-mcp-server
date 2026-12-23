@@ -103,15 +103,18 @@ describe("initialize", () => {
       (
         list?.result as { tools: Array<{ name: string; description: string }> }
       ).tools.find((t) => t.name === "check_indicator")?.description ?? "";
-    expect(single).toContain("malicious, suspicious, not_listed or unknown");
-    expect(single).toContain("block, review or unverified");
+    expect(single).toContain(
+      "recommendedAction, the API's own advised action (block, escalate, review, monitor or unverified",
+    );
     expect(single).not.toMatch(/\bclean\b/);
     expect(single).not.toMatch(/review,? (?:or )?allow|allow or unverified/);
     const line =
       (init?.result as { instructions: string }).instructions
         .split("\n")
         .find((l) => l.startsWith("Use check_indicator")) ?? "";
-    expect(line).toContain("(block/review/unverified)");
+    expect(line).toContain(
+      "the API's own recommendedAction (block/escalate/review/monitor/unverified",
+    );
     expect(line).toContain("not_listed");
     expect(line).not.toMatch(/\bclean\b|review\/allow/);
   });
@@ -447,8 +450,9 @@ describe("check_indicator", () => {
       recommendedAction: string;
       headline: string;
     }>(res);
-    expect(body.verdict).toBe("malicious");
-    expect(body.recommendedAction).toBe("block");
+    // D-9: the API's `escalate` for a high-risk IP, no longer `block`.
+    expect(body.verdict).toBe("suspicious");
+    expect(body.recommendedAction).toBe("escalate");
     expect(body.headline).toContain("45.148.10.242");
   });
 
@@ -2145,7 +2149,10 @@ describe("error envelope", () => {
     const res = await make(http).handle(call("check_url", { url: "a.b" }));
     const body = parsed<{ error: string; hint: string }>(res);
     expect(body.error).toBe("unauthorized");
-    expect(body.hint).toContain("bootstrap_key");
+    // A configured key was refused: bootstrap_key is not offered then.
+    expect(body.hint).not.toContain("bootstrap_key");
+    expect(body.hint).toContain("ISMALICIOUS_API_KEY");
+    expect(body.hint).toContain("https://ismalicious.com/app/account");
   });
 
   it("refuses a key-requiring tool without a key, without an HTTP call", async () => {
@@ -2154,7 +2161,16 @@ describe("error envelope", () => {
       call("check_url", { url: "a.b" }),
     );
     expect(http.get).not.toHaveBeenCalled();
-    expect(parsed(res).error).toBe("unauthorized");
+    const body = parsed<{ error: string; hint: string }>(res);
+    expect(body.error).toBe("unauthorized");
+    // Both ways to a key, the fast one first, and a signup a newcomer can use
+    // (the account page alone is a login form).
+    expect(body.hint).toMatch(
+      /^Ask the user for their email address and call bootstrap_key/,
+    );
+    expect(body.hint).toContain(
+      "https://ismalicious.com/auth/register?ref=mcp-stdio",
+    );
   });
 
   it("answers -32602 for an unknown tool", async () => {

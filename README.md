@@ -13,6 +13,41 @@ release, one package or a whole lockfile at once.
 
 ## Install
 
+### 1. Get a key
+
+Free keys exist, three ways:
+
+- **No account, from the agent.** Start the local server without a key
+  (step 2, leave the two variables out). It offers `bootstrap_key`: give
+  your agent your email address and it mints a free key, uses it for the
+  session and returns the pair to save in your config.
+- **No account, one request.** `curl -d "email=you@example.com" https://ismalicious.com/api/keys/instant`
+  returns a free pair at once and emails a link to claim the account.
+- **Sign up** at
+  <https://ismalicious.com/auth/register?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>;
+  an existing account's pair is at
+  <https://ismalicious.com/app/account?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
+
+The free plan's allowance is on
+<https://ismalicious.com/pricing?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
+
+### 2. Add the server
+
+Replace `your-api-key` and `your-api-secret` with the pair. A value left as
+the placeholder counts as no key: the local server then starts with
+`bootstrap_key` only.
+
+**Claude Code** (local server, every project):
+
+```sh
+claude mcp add --scope user ismalicious \
+  -e ISMALICIOUS_API_KEY=your-api-key -e ISMALICIOUS_API_SECRET=your-api-secret \
+  -- npx -y @ismalicious/mcp-server
+```
+
+**Claude Desktop** (Settings → Developer → Edit Config) and **Cursor**
+(`~/.cursor/mcp.json`), next to your other servers:
+
 ```json
 {
   "mcpServers": {
@@ -28,11 +63,35 @@ release, one package or a whole lockfile at once.
 }
 ```
 
-Keys:
-<https://ismalicious.com/app/account?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
-Free keys exist. Without the two variables the server still starts, offering
-only `bootstrap_key`, which mints a free key from an email address and uses it
-for the session (see below).
+**VS Code** (`.vscode/mcp.json`; VS Code asks for the pair once and keeps
+it out of the file):
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "ismalicious-key", "description": "isMalicious API key", "password": true },
+    { "type": "promptString", "id": "ismalicious-secret", "description": "isMalicious API secret", "password": true }
+  ],
+  "servers": {
+    "ismalicious": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@ismalicious/mcp-server"],
+      "env": {
+        "ISMALICIOUS_API_KEY": "${input:ismalicious-key}",
+        "ISMALICIOUS_API_SECRET": "${input:ismalicious-secret}"
+      }
+    }
+  }
+}
+```
+
+### 3. First call
+
+Ask your agent: « Use isMalicious check_indicator on example.com. » Expect
+`verdict: "not_listed"` and `recommendedAction: "unverified"`: not listed
+is not a safety verdict. Without a key, every tool that needs one answers
+with the steps above instead of a result.
 
 Registry name: `com.ismalicious/mcp-server`
 (<https://registry.modelcontextprotocol.io/v0/servers?search=ismalicious>).
@@ -55,7 +114,7 @@ claude mcp add --transport http ismalicious https://api.ismalicious.com/mcp \
   --header "Authorization: Bearer <apiKey>:<apiSecret>"
 ```
 
-Clients that take a JSON entry (Cursor and others):
+Cursor (`~/.cursor/mcp.json`):
 
 ```json
 {
@@ -68,25 +127,52 @@ Clients that take a JSON entry (Cursor and others):
 }
 ```
 
+VS Code (`.vscode/mcp.json`; paste `apiKey:apiSecret` when asked):
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "ismalicious-pair", "description": "isMalicious apiKey:apiSecret", "password": true }
+  ],
+  "servers": {
+    "ismalicious": {
+      "type": "http",
+      "url": "https://api.ismalicious.com/mcp",
+      "headers": { "Authorization": "Bearer ${input:ismalicious-pair}" }
+    }
+  }
+}
+```
+
+Claude Desktop and claude.ai custom connectors cannot send this header:
+use the local server there.
+
 What differs from the local server:
 
 - **No `check_password_exposure`.** Its promise is that the password never
   leaves your machine; over HTTP it would reach ours whole. Run the local
   server for it.
-- **No `bootstrap_key`.** Get a free key at
-  <https://ismalicious.com/app/account?utm_source=mcp-readme&utm_medium=readme&utm_campaign=mcp-server>.
+- **No `bootstrap_key`.** The key travels in a header only the client can
+  set. Get a free one with the `curl` above or by signing up (see
+  [Get a key](#1-get-a-key)).
 - **Listing needs no key, calling does.** Without a key, `initialize`,
   `tools/list`, `ping`, `resources/list` and `resources/templates/list`
-  answer (so directory crawlers see the tools) and any tool call gets 401.
+  answer (so directory crawlers see the tools). A tool call answers a tool
+  result with `isError: true`, `error: "unauthorized"` and a `hint` giving
+  the ways to a key; nothing reaches the API, and no tool runs without a
+  key, not even `exploited_cves`. It is not an HTTP 401 since 0.12.0: on a
+  401, OAuth-capable clients (Claude Code, VS Code, Cursor, the MCP SDKs)
+  start an OAuth discovery this endpoint does not offer them and show its
+  failure instead of the hint. A keyless `resources/read` still gets 401.
   A key that is sent is checked against `GET /gate/quota`, which charges no
   request and no scan but counts once against the per-minute burst limit,
   and a refused one gets 401 on any request. An accepted one is not
   checked again for 5 minutes. That window only delays the endpoint's own
-  401: Rust authenticates every tool call, so a revoked key's calls are
+  401: the API authenticates every tool call, so a revoked key's calls are
   refused as they reach it, and only results already cached for that key
   can still be replayed until the window ends. When the check itself fails
-  (Rust answers 5xx, or does not answer within 5 s), the key is not
-  refused: the request is served, Rust judges each of its tool calls, and
+  (the API answers 5xx, or does not answer within 5 s), the key is not
+  refused: the request is served, the API judges each of its tool calls, and
   the next request checks the key again.
 - **Stateless.** Each POST carries one JSON-RPC message (or a batch of up to
   10, run in order, with at most one `tools/call`), answered as
@@ -135,7 +221,7 @@ To serve it yourself, `@ismalicious/mcp-server/streamable-http` exports
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | `scan_before_use`         | Prompt-injection scan plus link reputation over a block of untrusted text. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 1 scan                                                                   |
 | `check_url`               | Reputation of one URL, domain or IP before fetching it. `block \| warn \| allow`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1 scan                                                                   |
-| `check_indicator`         | The one tool for any single indicator: IP, domain, URL, file hash (MD5, SHA-1, SHA-256), email address or phone number, defanged or not. `verdict` (malicious/suspicious/not_listed/unknown — never not_listed for an email address or phone number), a `headline` you can relay verbatim, `recommendedAction` (block/review/unverified, never allow), risk 0-100, citing threat blocklists, up to three evidence `reasons`, `infrastructure` (cloud, CDN, Tor exit…), `attribution` (the C2 framework, threat actor or ransomware group a source names, never part of the verdict), first/last seen, network, registration or file context. `fast` by default (no live DNS, WHOIS or OTX call; a cold hash may wait ~2.5 s on CIRCL). Under 4 KB.                                                                 | 1 request                                                                |
+| `check_indicator`         | The one tool for any single indicator: IP, domain, URL, file hash (MD5, SHA-1, SHA-256), email address or phone number, defanged or not. `verdict` (malicious/suspicious/not_listed/unknown — never not_listed for an email address or phone number), a `headline` you can relay verbatim, `recommendedAction` — the API's own (block/escalate/review/monitor/unverified; the API's `allow` reads `unverified`) — risk 0-100 with the API's level, citing threat blocklists, up to three evidence `reasons`, `infrastructure` (cloud, CDN, Tor exit…), `attribution` (the C2 framework, threat actor or ransomware group a source names, never part of the verdict), first/last seen, network, registration or file context. `fast` by default (no live DNS, WHOIS or OTX call; a cold hash may wait ~2.5 s on CIRCL). Under 4 KB.                                                                 | 1 request                                                                |
 | `get_cve`                 | One CVE by id: description, CVSS, EPSS, CISA KEV status and due date, exploitation evidence where recorded (SSVC, Exploit-DB, Nuclei, MSRC), affected packages and fixed versions (OSV.dev), vendor advisories (CSAF), external ids (GHSA, PYSEC, EUVD, USN…), references, and the attribution block (MITRE's CVE designation and licence, the NVD notice, the sources). Also takes an external id (GHSA, PYSEC, GO, EUVD, USN, RHSA…): one CVE comes back as its record, several as candidates. No recorded evidence is not proof of no exploitation. The only CVE path.                                                                                                                                                                                                                                          | 1 request                                                                |
 | `recent_cves`             | Latest CVEs, optional `severity`, at most 20, with the CVE and NVD notices once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 1 request                                                                |
 | `search_indicators`       | Domains the corpus lists that look like a brand or domain — typosquats, homoglyphs, other TLDs or hosts, phishing-word combinations — most dangerous first. `total_hits` counts the upstream sample; `truncated` is true when omission is known, null when unknown. Follow up with `check_indicators` for verdicts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 1 request on `api.ismalicious.com`; burst limit only on the default base |
@@ -234,8 +320,21 @@ knows included: that says what the file is, not that it is harmless). The
 risk band stays in `risk.level`: where it is above the lowest one, the site
 writes the band instead (a medium risk with no listing reads « Medium
 risk »), and the verdict is still `not_listed`.
-`unknown` means no data, or a hash no source has seen. Both advise
-`unverified`: nothing to act on either way, never a safety verdict.
+`unknown` means no data, or a hash no source has seen. Neither is a safety
+verdict.
+
+`recommendedAction` is the API's own (`evidence.recommendedAction` on
+`/check`, the row's on `/bulk/check`), relayed as it comes since 0.12.0
+(owner decision D-9): `block` (an explicit malicious flag at a critical level
+or with strong source agreement), `escalate` (a high or critical risk level
+without it: an analyst decides, not a blocklist), `review`, `monitor` (low
+risk), and `unverified` where the API says `allow`. `verdict` reads that
+action, it is not a second decision: `block` is `malicious`; `escalate` and
+`review` are `suspicious`; `monitor` is `suspicious` when a threat source lists
+the indicator and `not_listed` otherwise; `allow` is `not_listed`. `malicious`
+is the API's flag and `risk.level` its level. Until 0.12.0 `check_indicator`
+computed its own action and answered `block` for an IP the API, the site,
+`check_indicators` and the SOC connectors sent to `escalate`.
 `check_indicator` and `check_indicators` never answer `allow`; until 0.9.0,
 `not_listed` read `clean` / `allow`. `check_url` and `scan_before_use` relay
 the gate's answer as it is: its `block | warn | allow` decision, where `allow`
@@ -248,10 +347,10 @@ the risk thresholds.
 {
   "indicator": "45.148.10.242",
   "type": "ip",
-  "verdict": "malicious",
-  "headline": "45.148.10.242 is flagged malicious by 7 sources (scanner); risk 78/100; seen from 2026-06-02 to 2026-09-01.",
-  "recommendedAction": "block",
-  "malicious": true,
+  "verdict": "suspicious",
+  "headline": "45.148.10.242 is listed by 7 sources at high risk; escalate to an analyst before blocking; risk 78/100; seen from 2026-06-02 to 2026-09-01.",
+  "recommendedAction": "escalate",
+  "malicious": false,
   "risk": { "score": 78, "level": "high" },
   "reputation": {
     "malicious": 7,
@@ -289,7 +388,7 @@ when there are none:
   "type": "ip",
   "verdict": "not_listed",
   "headline": "13.107.6.152 is not listed by any threat source; known infrastructure: cloud, saas; risk 12/100; not being listed is not evidence of safety.",
-  "recommendedAction": "unverified",
+  "recommendedAction": "monitor",
   "malicious": false,
   "risk": { "score": 12, "level": "low" },
   "blocklist": { "hits": 0, "listed": false, "sources": [] },
@@ -407,13 +506,13 @@ citing source reached through another digest of the same file says
 `via: "alias"`, one reached through a listed range `via: "cidr"`.
 
 A hash NSRL knows (`flags.knownGood`) that a threat blocklist also lists comes
-back `suspicious` with `recommendedAction: "review"`, never `malicious` /
-`block`: NSRL identifies known software, it does not clear it, and the two
-sources disagree, which is a call for an analyst. The headline names the
-conflict (`<sha256> is known software (NSRL), yet 2 sources list it; review
-before blocking.`) and `blocklist` still lists the citing sources.
-`check_indicators` relays each row's `recommendedAction` from the API as it
-comes; its rows carry no NSRL flag.
+back `suspicious` with the API's `escalate` (or `review` below a high level),
+never `malicious` / `block`: NSRL identifies known software, it does not clear
+it, and the two sources disagree, which is a call for an analyst. The API's
+ladder skips its `block` rung for such a hash, so `check_indicators` and the
+REST answer say the same since 0.12.0. The headline names the conflict
+(`<sha256> is known software (NSRL), yet 2 sources list it; review before
+blocking.`) and `blocklist` still lists the citing sources.
 
 `check_indicators` returns its rows in input order. When the result would pass
 48 KB, whole rows are dropped from the end and the result says so with

@@ -56,8 +56,7 @@ export const watchDependencies: ToolDefinition = {
     additionalProperties: false,
   },
   // A repeated lockfile upload creates another source, unlike a domain re-add:
-  // Rust looks up an existing source on the DOMAIN arm only, and nothing is
-  // unique on a lockfile's name. The description says so, because an agent
+  // nothing is unique on a lockfile's name. The description says so, because an agent
   // told that a re-send replaces the file would pile up duplicates, each one
   // a quota unit, with the old versions still alerting.
   annotations: { ...WATCH_TOOL, idempotentHint: false },

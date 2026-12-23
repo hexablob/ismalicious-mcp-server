@@ -5,7 +5,8 @@ export default defineConfig({
   format: ['esm'],
   dts: true,
   clean: true,
-  sourcemap: true,
+  // The published bundle is readable as it is; a map would ship `src` twice.
+  sourcemap: false,
   minify: false,
   treeshake: true,
   splitting: false,

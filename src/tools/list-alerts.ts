@@ -10,8 +10,7 @@ export const DEFAULT_ALERT_STATUSES = ["OPEN", "ACKNOWLEDGED"] as const;
 /** `AlertSeverity`. */
 export const ALERT_SEVERITIES = ["critical", "high", "medium", "low"] as const;
 /**
- * `AlertEventType` (`packages/database/src/schema.ts`). The API (Rust and its
- * Next twin) answers 400 `Invalid eventType filter` for an unknown one, not an
+ * `AlertEventType`. The API answers 400 `Invalid eventType filter` for an unknown one, not an
  * empty page: refused here first, as `invalid_params`.
  */
 export const ALERT_EVENT_TYPES = [
@@ -45,7 +44,7 @@ export const ALERT_ENTITY_TYPES = [
 
 export const LIST_ALERTS_MAX = 50;
 const DEFAULT_LIMIT = 20;
-/** The API's own bound on `offset` (`alert_pagination` in `api/alerts.rs`). */
+/** The API's own bound on `offset`. */
 const MAX_OFFSET = 100_000;
 const MAX_SEARCH = 200;
 
@@ -236,9 +235,9 @@ export const listAlerts: ToolDefinition = {
     idempotentHint: true,
     openWorldHint: false,
   },
-  // Next's `/api/alerts` takes a browser session only; the Rust host takes
+  // The website's `/api/alerts` takes a browser session only; the API host takes
   // the key (`ToolSurface`).
-  surface: "rust",
+  surface: "keyed",
   requiresKey: true,
   timeoutMs: 10_000,
   // 50 alerts with a 300-character description each. Past it, tail alerts

@@ -2,7 +2,7 @@ import { invalidParams } from "../errors.js";
 import { fetchJson } from "./request.js";
 import { fail, ok, READ_ONLY_TOOL, type ToolDefinition } from "./types.js";
 
-/** Server-side ceiling on hits (`MAX_HITS` in `api/search.rs`). */
+/** Server-side ceiling on hits. */
 export const SEARCH_MAX_HITS = 500;
 const DEFAULT_LIMIT = 50;
 
@@ -36,9 +36,9 @@ function parse(args: Record<string, unknown>): Parsed {
 }
 
 /**
- * Strip the dataset key prefix (`domain:`, `ip:`, `url:`, `hash:`) the Rust
- * `/search` handler returns; the Next.js `/api/search` implementation already
- * answers bare domains, so both bases project to the same rows.
+ * Strip the type prefix (`domain:`, `ip:`, `url:`, `hash:`) a hit can carry:
+ * the website's `/api/search` answers bare domains, so both bases project to
+ * the same rows.
  */
 function toIndicator(hit: string): { value: string; type?: string } {
   const m = /^(domain|ip|url|hash):(.+)$/.exec(hit);
@@ -49,7 +49,7 @@ export const searchIndicators: ToolDefinition = {
   name: "search_indicators",
   title: "Find lookalike domains",
   description:
-    'Find the domains isMalicious lists that look like a brand or domain (e.g. "paypal", read as paypal.com, or "login.paypal.com"): typosquats, homoglyphs, the same name on other TLDs or hosting platforms, or wrapped in phishing words such as login or secure. The default API returns them most dangerous first, at most 500, with the searched name itself first when it is listed; other API bases can have different bounds. `total_hits` counts this API sample. `truncated: true` means results were omitted; `null` means completeness is unknown. An empty answer does not prove no lookalike exists: only listed domains are returned, and a name buried in a longer hostname is not matched. Follow up with check_indicator or check_indicators for verdicts. Cost: one request of the monthly quota, on the default https://ismalicious.com/api as on the Rust API host (https://api.ismalicious.com).',
+    'Use when asked about lookalike, typosquat or phishing domains of a brand or domain; it gives no verdict. Find the domains isMalicious lists that look like a brand or domain (e.g. "paypal", read as paypal.com, or "login.paypal.com"): typosquats, homoglyphs, the same name on other TLDs or hosting platforms, or wrapped in phishing words such as login or secure. The default API returns them most dangerous first, at most 500, with the searched name itself first when it is listed; other API bases can have different bounds. `total_hits` counts this API sample. `truncated: true` means results were omitted; `null` means completeness is unknown. An empty answer does not prove no lookalike exists: only listed domains are returned, and a name buried in a longer hostname is not matched. Follow up with check_indicator or check_indicators for verdicts. Cost: one request of the monthly quota, on the default https://ismalicious.com/api as on https://api.ismalicious.com.',
   inputSchema: {
     type: "object",
     properties: {

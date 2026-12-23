@@ -5,11 +5,74 @@ All notable changes to `@ismalicious/mcp-server` will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.11.1] - 2026-12-20
+## [Unreleased]
+
+## [0.12.0] - 2026-12-18
+
+First-run fixes, from an audit of what a developer without a key meets on
+each path (npx, the remote URL in Claude Code, Cursor and VS Code, Glama),
+and the API's own advised action on `check_indicator` (owner decision D-9).
 
 ### Changed
 
-- Build the npm release from the public GitHub repository and attach provenance to the published package. The tool behavior is unchanged.
+- `createServer`'s option `rustBaseUrl` is now `keyedBaseUrl` (same meaning,
+  same default). The package no longer ships source maps.
+- **`check_indicator` relays the API's `recommendedAction`, and its verdict
+  reads it.** Until now the tool ran a ladder of its own and answered
+  `block` for an IP the API sent to `escalate` — a high risk level without
+  an explicit malicious flag — while `check_indicators`, the site and the
+  SOC connectors relayed `escalate`. The action is now
+  `evidence.recommendedAction` as the API writes it: `block`, `escalate`,
+  `review`, `monitor`, or `unverified` where the API says `allow` (D-03), and
+  `review` when a body carries none, as `/bulk/check` does. `verdict` is a
+  reading of that action (`block` → `malicious`; `escalate`, `review` →
+  `suspicious`; `monitor` → `suspicious` on a threat listing, `not_listed`
+  otherwise; `allow` → `not_listed`), `malicious` is the API's flag and
+  `risk.level` its level. One function relays the action for both tools.
+  The headline words `escalate` (« listed by 20 sources at high risk;
+  escalate to an analyst before blocking ») and `monitor`. A hash nobody has
+  seen now advises the API's `review` (was `unverified`); its verdict stays
+  `unknown`. The NSRL rule (a known file a feed lists is never `block`) moved
+  into the API's ladder, so every surface applies it.
+
+- **Remote: a tool call without a key is answered as a tool result, not an
+  HTTP 401.** It is `isError: true` with `error: "unauthorized"`, a message
+  naming the tool and a hint giving the ways to a key. With a 401, Claude
+  Code, VS Code, Cursor and every client built on the MCP SDKs start an OAuth
+  discovery, which this endpoint does not offer them, and the agent saw
+  `HTTP 503 trying to load OAuth metadata` instead of the hint. Still no
+  anonymous call: every tool is refused without a key, `exploited_cves`
+  included, before any request reaches the API. A keyless `resources/read`,
+  an oversized keyless body and a sent key that is malformed or refused keep
+  their 401.
+- **Key hints name a way in for someone with no account.**
+  `https://ismalicious.com/app/account` alone sent newcomers to a login form.
+  Local server: call `bootstrap_key` with the user's email, or sign up at
+  `https://ismalicious.com/auth/register?ref=mcp-stdio`. Remote: sign up at
+  `…?ref=mcp-remote`, or one request to `POST /api/keys/instant`, then the
+  `Authorization` header, with the Claude Code command line.
+- A key the local server was given and the API refused no longer points to
+  `bootstrap_key`, which is not offered when a key is configured: the hint
+  says to compare the pair with the account page.
+- `bootstrap_key`'s description says to call it first without a key, that it
+  unlocks the other tools at once, and never to invent an email. The keyless
+  `instructions` line names the tools a key unlocks, and the startup log says
+  how to get one.
+- Tool descriptions open with when to call them: `check_indicator`,
+  `get_cve`, `recent_cves`, `search_indicators`, `exploited_cves`,
+  `detection_rules`, `check_package`; `check_url` says to use
+  `check_indicator` when the user asks about a reputation. `exploited_cves`
+  no longer says it works without a key on the remote endpoint.
+- `server.json`: the key descriptions give the signup and one-request key.
+
+### Added
+
+- `handleStreamableHttp` takes an `onRequest` observer: once per parsed
+  POST, whether a key was sent and, for each request, its JSON-RPC method,
+  the tool name of a `tools/call` and the `clientInfo.name` of an
+  `initialize`. Names only, never arguments or the credential; it runs before
+  a keyless tool call is refused, so the attempt can be counted. A host uses
+  it to tell agents that call tools from directory crawlers that only list.
 
 ## [0.11.0] - 2026-12-16
 
@@ -32,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ISMALICIOUS_WEB_BASE` (`surface: "web"`).
 - The remote transport takes `webBaseUrl` (and `webHttp` for tests): the base
   of the tools only the website serves. Without it they went to `baseUrl`,
-  the Rust host's internal address, which has no such route.
+  an internal address, which has no such route.
 
 ## [0.10.0] - 2026-11-21
 
@@ -179,7 +242,7 @@ Not published on its own: first shipped on npm in 0.11.0.
   the full manifest is `GET /cve/attribution`, free) and the values served
   against their publisher's terms (`restricted`). Read from the API's
   `attribution`; against an older API the notices come from constants held
-  equal to `apps/rust-api/assets/cve-attribution.json` by a test.
+  equal to the API's own list by a test.
 
 ### Changed
 
@@ -232,7 +295,7 @@ Not published on its own: first shipped on npm in 0.11.0.
   are listed among the methods answered without a key, as they always were.
   The key check charges no request and no scan but counts once against the
   per-minute burst limit; the 5-minute window after it only delays the
-  endpoint's own 401 (Rust authenticates every tool call) and lets that
+  endpoint's own 401 (the API authenticates every tool call) and lets that
   key's cached results replay; a check that gets a 5xx or times out lets the
   request through.
 - README: `watch_dependencies` is not idempotent, contrary to the 0.8.0
@@ -332,7 +395,7 @@ Not published on its own: first shipped on npm in 0.11.0.
   nobody may answer. Anonymous bodies stop at 64 KiB, and a sent key is
   checked before the body is read.
 - The key arrives with each request: `Authorization: Bearer
-<apiKey>:<apiSecret>`, its base64, `Basic`, or `X-API-KEY`, read in Rust's
+<apiKey>:<apiSecret>`, its base64, `Basic`, or `X-API-KEY`, read in the API's
   order. Both spellings of one key normalise to the same value. Without a
   key, `initialize`, `tools/list` and `ping` answer (directory crawlers) and
   a tool call gets 401. A key that is sent is checked with
@@ -355,7 +418,7 @@ Not published on its own: first shipped on npm in 0.11.0.
   lifetime is free remotely as it is locally. Entries are keyed on who asks.
 - `extraHeaders` and `userAgent` in the HTTP client: the remote transport
   forwards the caller's address headers and sends
-  `ismalicious-mcp/<version> (streamable-http)`, which Rust still counts as
+  `ismalicious-mcp/<version> (streamable-http)`, which the API still counts as
   MCP. The client's own headers (`X-API-KEY`, `User-Agent`, the tool name)
   cannot be replaced through `extraHeaders`.
 - `server.json` declares the remote under `remotes`.
@@ -449,7 +512,7 @@ the tool answers `not_found`, and nothing else changes.
   to `review`, never delivered.
 - One scan of the scan meter per message, whatever its size, never a request of
   the monthly quota. Never cached (every message is a meter event), 20 s
-  timeout (`ISMALICIOUS_TIMEOUT_SCAN_EMAIL_MS`), counted by Rust as
+  timeout (`ISMALICIOUS_TIMEOUT_SCAN_EMAIL_MS`), counted by the API as
   `mcp_tool_scan_email`.
 
 ## [0.5.0] - 2026-09-30
@@ -576,10 +639,8 @@ days. An email address or phone number it answers as a domain comes back
   `ISMALICIOUS_TIMEOUT_MS`, so failing fast on one call no longer cuts the
   60 s batch).
 - `src/__tests__/tools-parity.test.ts`: the tool names, in order, against
-  `MCP_TOOLS` in `apps/rust-api/src/infra/client.rs` and
-  `apps/web/lib/growth-metrics-constants.ts`, run by this package's suite
-  (the Rust copy of the check only runs when Rust changes). It skips a file
-  that is absent, as in the public mirror.
+  the lists the API and the website keep, run by this package's suite. It
+  skips a list that is absent, as in the public mirror.
 
 ### Changed
 
@@ -615,7 +676,7 @@ days. An email address or phone number it answers as a domain comes back
   rule; `search_indicators` gives its cost per host. Server instructions
   follow.
 - `X-Ismalicious-Tool` counters start at this release (see Fixed): from it,
-  Rust counts each tool under `mcp_tool_<name>`; before, all but the two gate
+  the API counts each tool under `mcp_tool_<name>`; before, all but the two gate
   tools landed in `mcp_tool_unknown`. The named series starting at the
   release date is that break, not a jump in adoption.
 

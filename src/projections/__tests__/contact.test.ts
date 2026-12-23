@@ -34,6 +34,7 @@ const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
  */
 const legacyDomainMiss = {
   malicious: false,
+  evidence: { verdict: "safe", recommendedAction: "allow" },
   apiVersion: "v2",
   enrichmentLevel: "standard",
   processingTime: 2,

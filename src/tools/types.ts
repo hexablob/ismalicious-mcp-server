@@ -57,13 +57,13 @@ export const READ_ONLY_TOOL: ToolAnnotations = {
 
 /**
  * Which deployment serves the tool's route. `api` routes exist on both
- * `https://ismalicious.com/api` and the Rust host; `web` routes exist only in
- * the Next.js app (`/keys/instant`), so they follow `ISMALICIOUS_WEB_BASE`.
- * `rust` routes take a key only on the Rust host: Next serves the same path
- * to a browser session alone (`/alerts`), so on the default base they go to
- * `https://api.ismalicious.com` (`resolveBases` in config.ts).
+ * `https://ismalicious.com/api` and the API host; `web` routes exist only in
+ * the website (`/keys/instant`), so they follow `ISMALICIOUS_WEB_BASE`.
+ * `keyed` routes take a key only on the API host: the website serves the same
+ * path to a browser session alone (`/alerts`), so on the default base they go
+ * to `https://api.ismalicious.com` (`resolveBases` in config.ts).
  */
-export type ToolSurface = "api" | "web" | "rust";
+export type ToolSurface = "api" | "web" | "keyed";
 
 export interface ToolDefinition {
   name: string;

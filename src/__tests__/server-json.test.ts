@@ -44,10 +44,10 @@ describe("server.json", () => {
     const text = readFileSync(join(pkgDir, "server.json"), "utf8");
     const links = [
       ...text.matchAll(
-        /https:\/\/ismalicious\.com\/(?:mcp|app\/account)[^"\s]*/g,
+        /https:\/\/ismalicious\.com\/(?:mcp|app\/account|auth\/register)[^"\s]*/g,
       ),
     ].map((match) => match[0].replace(/\.$/, ""));
-    expect(links.length).toBe(3);
+    expect(links.length).toBe(5);
     for (const link of links) {
       expect(new URL(link).search, link).toBe(`?${REGISTRY_UTM}`);
     }

@@ -8,7 +8,7 @@ export const checkUrl: ToolDefinition = {
   name: "check_url",
   title: "Check a link before fetching it",
   description:
-    "Check a single URL, domain, or IP against threat intelligence before fetching it. Returns block | warn | allow. Use as a pre-fetch gate; use check_indicator when you need the full reputation picture (score, sources, timeline).",
+    "Check a single URL, domain, or IP against threat intelligence before fetching it. Returns block | warn | allow. Use it as the pre-fetch gate, right before the agent opens a link; when the user asks whether a URL, domain or IP is malicious, use check_indicator instead (verdict, score, sources, timeline).",
   inputSchema: {
     type: "object",
     properties: {

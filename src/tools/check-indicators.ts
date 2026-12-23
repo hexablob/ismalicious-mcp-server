@@ -7,6 +7,7 @@ import {
   SUPPORTED_HASHES,
   type Classification,
 } from "../indicators.js";
+import { RECOMMENDED_ACTIONS, relayedAction } from "../projections/action.js";
 import { fetchJson } from "./request.js";
 import { fail, ok, READ_ONLY_TOOL, type ToolDefinition } from "./types.js";
 
@@ -20,29 +21,12 @@ const ENRICHMENT = ["basic", "standard", "full"] as const;
 type Enrichment = (typeof ENRICHMENT)[number];
 
 /**
- * Every value a row's `recommendedAction` takes: the Data Trust ladder
- * (`data_trust.rs::recommended_action`) for IP/domain/URL/hash rows, and
- * `unverified` for an email address or phone number nothing is known about.
- * The ladder's last rung, `allow`, is relayed as `unverified`: it is where a
- * not-listed indicator lands, and the site writes no advised action there
- * (`shownActionOf`, DESIGN §3.14) — owner decision D-03, 2026-11-20.
+ * Every value a row's `recommendedAction` takes: the API's own (Data Trust, for IP/domain/URL/hash rows; the
+ * contact ladder's `unverified` for an email address or phone number nothing
+ * is known about), relayed by `relayedAction` (`projections/action.ts`), the
+ * function `check_indicator` relays its action with.
  */
-export const BULK_ACTIONS = [
-  "block",
-  "escalate",
-  "review",
-  "monitor",
-  "unverified",
-] as const;
-
-/**
- * The row's advised action as this tool relays it: the API's own, except
- * `allow`, which reads `unverified` (above). A row without one is `review`.
- */
-function relayedAction(value: unknown): string {
-  if (typeof value !== "string") return "review";
-  return value === "allow" ? "unverified" : value;
-}
+export const BULK_ACTIONS = RECOMMENDED_ACTIONS;
 
 interface BulkRow {
   entity?: unknown;
@@ -75,8 +59,8 @@ type Parsed =
   | { ok: false; message: string };
 
 /**
- * The API keeps only entries of 3 bytes or more once trimmed and lowercased
- * (`bulk.rs`); a shorter one got no row and vanished from the answer, and a
+ * The API keeps only entries of 3 bytes or more once trimmed and lowercased;
+ * a shorter one got no row and vanished from the answer, and a
  * batch of nothing else was still charged the one request the gate takes.
  * Said of a value typing refused as no kind at all too (`ab` is no hostname
  * either): its length is the more useful reason.

@@ -393,19 +393,78 @@ describe("transport refusals", () => {
     }
   });
 
-  it("asks for a key before a tool call: 401, a plain body, WWW-Authenticate", async () => {
+  it("answers a keyless tool call with a tool error saying how to get a key, and calls nothing", async () => {
     const server = await rust();
     const res = await handleStreamableHttp(
       post(call("get_cve", { id: "CVE-2021-44228" }), { Authorization: "" }),
+      options(server),
+    );
+    // Not a 401: OAuth-capable clients turn one into an OAuth discovery and
+    // show its failure instead of this text.
+    expect(res.status).toBe(200);
+    expect(res.headers.get("www-authenticate")).toBeNull();
+    const body = (await res.json()) as {
+      id: number;
+      result: { isError: boolean; content: { text: string }[] };
+    };
+    expect(body.id).toBe(7);
+    expect(body.result.isError).toBe(true);
+    const envelope = JSON.parse(body.result.content[0].text) as {
+      error: string;
+      message: string;
+      hint: string;
+    };
+    expect(envelope.error).toBe("unauthorized");
+    expect(envelope.message).toBe(
+      "get_cve needs an API key and none was sent.",
+    );
+    expect(envelope.hint).toContain("Authorization: Bearer");
+    expect(envelope.hint).toContain("/auth/register?ref=mcp-remote");
+    expect(envelope.hint).toContain("/api/keys/instant");
+    expect(envelope.hint).toContain("claude mcp add --transport http");
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it("gives no anonymous call, not even to a tool the local server runs without a key", async () => {
+    const server = await rust();
+    for (const [name, args] of [
+      ["exploited_cves", {}],
+      ["bootstrap_key", { email: "a@b.co" }],
+    ] as const) {
+      const res = await handleStreamableHttp(
+        post(call(name, args), { Authorization: "" }),
+        options(server),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        result: { isError: boolean; content: { text: string }[] };
+      };
+      expect(body.result.isError).toBe(true);
+      expect(JSON.parse(body.result.content[0].text).error).toBe(
+        "unauthorized",
+      );
+    }
+    expect(server.requests).toHaveLength(0);
+  });
+
+  it("still refuses a keyless resources/read with 401", async () => {
+    const server = await rust();
+    const res = await handleStreamableHttp(
+      post(
+        {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "resources/read",
+          params: { uri: "ismalicious://quota" },
+        },
+        { Authorization: "" },
+      ),
       options(server),
     );
     expect(res.status).toBe(401);
     expect(res.headers.get("www-authenticate")).toBe(
       'Bearer realm="ismalicious"',
     );
-    const body = (await res.json()) as { error: string; message: string };
-    expect(body.error).toBe("unauthorized");
-    expect(body.message).toContain("Authorization: Bearer");
     expect(server.requests).toHaveLength(0);
   });
 
@@ -1317,5 +1376,85 @@ describe("the body budget", () => {
     first.end();
     expect((await pending).status).toBe(200);
     expect(shared.readingBodyBytes).toBe(0);
+  });
+});
+
+describe("onRequest", () => {
+  it("names each request of a POST, keyed or not, before a keyless call is refused", async () => {
+    const server = await rust();
+    const seen: unknown[] = [];
+    const onRequest = (summary: unknown) => seen.push(summary);
+    await handleStreamableHttp(
+      post(
+        {
+          ...initialize,
+          params: {
+            ...initialize.params,
+            clientInfo: { name: "claude-code", version: "2.1" },
+          },
+        },
+        { Authorization: "" },
+      ),
+      options(server, { onRequest }),
+    );
+    const refused = await handleStreamableHttp(
+      post(call("get_cve", { id: "CVE-2021-44228" }), { Authorization: "" }),
+      options(server, { onRequest }),
+    );
+    expect(refused.status).toBe(200);
+    await handleStreamableHttp(
+      post([
+        { jsonrpc: "2.0", id: 2, method: "tools/list" },
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        call("get_cve", { id: "CVE-2021-44228" }, 3),
+      ]),
+      options(server, { onRequest }),
+    );
+    expect(seen).toEqual([
+      {
+        keyed: false,
+        messages: [{ method: "initialize", clientName: "claude-code" }],
+      },
+      { keyed: false, messages: [{ method: "tools/call", tool: "get_cve" }] },
+      {
+        keyed: true,
+        messages: [
+          { method: "tools/list" },
+          { method: "tools/call", tool: "get_cve" },
+        ],
+      },
+    ]);
+    // Names only: no argument and no credential reaches the observer.
+    expect(JSON.stringify(seen)).not.toContain("CVE-2021-44228");
+    expect(JSON.stringify(seen)).not.toContain("secret_456");
+  });
+
+  it("is not told about a refused key, and its own failure never fails the request", async () => {
+    const server = await rust();
+    const onRequest = vi.fn(() => {
+      throw new Error("telemetry down");
+    });
+    const refused = await handleStreamableHttp(
+      post(initialize, { Authorization: "Bearer nope:nope" }),
+      options(server, { onRequest }),
+    );
+    expect(refused.status).toBe(401);
+    expect(onRequest).not.toHaveBeenCalled();
+    const res = await handleStreamableHttp(
+      post(initialize),
+      options(server, { onRequest }),
+    );
+    expect(res.status).toBe(200);
+    expect(onRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds the names it passes on", async () => {
+    const server = await rust();
+    const seen: Array<{ messages: Array<{ tool?: string }> }> = [];
+    await handleStreamableHttp(
+      post(call("x".repeat(500), {})),
+      options(server, { onRequest: (s) => seen.push(s) }),
+    );
+    expect(seen[0]?.messages[0]?.tool).toHaveLength(64);
   });
 });

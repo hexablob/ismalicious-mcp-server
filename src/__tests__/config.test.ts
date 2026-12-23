@@ -2,8 +2,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_API_BASE,
-  DEFAULT_RUST_BASE,
+  DEFAULT_KEYED_BASE,
   DEFAULT_WEB_BASE,
+  isPlaceholderCredential,
+  resolveApiKeyHeader,
   resolveBases,
   resolveCache,
   resolvePrewarm,
@@ -18,10 +20,10 @@ describe("resolveBases", () => {
     expect(resolveBases({})).toEqual({
       apiBase: DEFAULT_API_BASE,
       webBase: DEFAULT_WEB_BASE,
-      rustBase: DEFAULT_RUST_BASE,
+      keyedBase: DEFAULT_KEYED_BASE,
     });
     expect(DEFAULT_API_BASE).toBe("https://ismalicious.com/api");
-    expect(DEFAULT_RUST_BASE).toBe("https://api.ismalicious.com");
+    expect(DEFAULT_KEYED_BASE).toBe("https://api.ismalicious.com");
   });
 
   // Next's /api/alerts answers 401 to a key: on the default base the inbox
@@ -31,7 +33,7 @@ describe("resolveBases", () => {
       "https://ismalicious.com/api",
       "https://ismalicious.com/api/",
     ]) {
-      expect(resolveBases({ ISMALICIOUS_API_BASE: base }).rustBase).toBe(
+      expect(resolveBases({ ISMALICIOUS_API_BASE: base }).keyedBase).toBe(
         "https://api.ismalicious.com",
       );
     }
@@ -43,7 +45,7 @@ describe("resolveBases", () => {
     ).toEqual({
       apiBase: "https://api.ismalicious.com",
       webBase: "https://ismalicious.com/api",
-      rustBase: "https://api.ismalicious.com",
+      keyedBase: "https://api.ismalicious.com",
     });
   });
 
@@ -53,7 +55,7 @@ describe("resolveBases", () => {
     ).toEqual({
       apiBase: "http://127.0.0.1:4000/api",
       webBase: "http://127.0.0.1:4000/api",
-      rustBase: "http://127.0.0.1:4000/api",
+      keyedBase: "http://127.0.0.1:4000/api",
     });
   });
 
@@ -123,5 +125,52 @@ describe("resolvePrewarm", () => {
     expect(resolvePrewarm({ ISMALICIOUS_PREWARM: "1" })).toBe(true);
     expect(resolvePrewarm({ ISMALICIOUS_PREWARM: "0" })).toBe(false);
     expect(resolvePrewarm({ ISMALICIOUS_PREWARM: "false" })).toBe(false);
+  });
+});
+
+describe("resolveApiKeyHeader", () => {
+  it("encodes a real pair, trimmed", () => {
+    const log = vi.fn();
+    expect(
+      resolveApiKeyHeader(
+        {
+          ISMALICIOUS_API_KEY: " key_123 ",
+          ISMALICIOUS_API_SECRET: "s3cr3t\n",
+        },
+        log,
+      ),
+    ).toBe(Buffer.from("key_123:s3cr3t").toString("base64"));
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("starts in bootstrap mode without a pair, and says how to get a key", () => {
+    const log = vi.fn();
+    expect(resolveApiKeyHeader({ ISMALICIOUS_API_KEY: "k" }, log)).toBeNull();
+    expect(log.mock.calls[0][0]).toContain("bootstrap_key");
+    expect(log.mock.calls[0][0]).toContain("/auth/register?ref=mcp-stdio");
+  });
+
+  it("reads the snippets' placeholders as no key", () => {
+    for (const [key, secret] of [
+      ["YOUR_API_KEY", "YOUR_API_SECRET"],
+      ["your-api-key", "your-api-secret"],
+      ["<apiKey>", "<apiSecret>"],
+      ["real_key", "xxxx"],
+    ]) {
+      const log = vi.fn();
+      expect(
+        resolveApiKeyHeader(
+          { ISMALICIOUS_API_KEY: key, ISMALICIOUS_API_SECRET: secret },
+          log,
+        ),
+      ).toBeNull();
+      expect(log.mock.calls[0][0]).toContain("placeholder");
+    }
+  });
+
+  it("does not take a real-looking key for a placeholder", () => {
+    for (const value of ["ak_3f9c2b", "apikeys", "0123456789abcdef"]) {
+      expect(isPlaceholderCredential(value)).toBe(false);
+    }
   });
 });

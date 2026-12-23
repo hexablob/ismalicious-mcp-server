@@ -14,9 +14,8 @@ const MAX_NAME_CHARS = 253;
 const MAX_VERSION_CHARS = 128;
 
 /**
- * The registries the package lists cover, as the API names them
- * (`PACKAGE_ECOSYSTEMS` in `apps/web/lib/package-indicator.ts`). The API also
- * reads the usual spellings (`PyPI`, `crates.io`, `golang`).
+ * The registries the package lists cover, as the API names them. It
+ * also reads the usual spellings (`PyPI`, `crates.io`, `golang`).
  */
 export const PACKAGE_REGISTRIES = [
   "npm",
@@ -143,7 +142,7 @@ function parse(args: Record<string, unknown>): Parsed {
 export const checkPackage: ToolDefinition = {
   name: "check_package",
   title: "Check a package or a lockfile's dependencies",
-  description: `Whether a package dependency is listed as malicious, or the release installed as a compromised release of a legitimate package (the supply-chain worm waves): npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Packagist, Hex, GitHub Actions, VS Code and browser extensions. Give \`name\` (with \`version\` for the release your lockfile pins, and \`registry\` to keep that registry's listings only: the npm package and the PyPI project of one name are told apart), or \`packages\` with up to ${CHECK_PACKAGES_MAX} of them to check a lockfile in one call. verdict: malicious (every release), compromised-release (the release asked is listed; without version, the package has listed releases), compromised-other-release (it has listed compromised releases, not this one), not-listed, or no-verdict with reason held (a widely used name, an extension its lists do not accuse, or compromised releases that explain the listing), stale (no list carries it any more) or reviewed (cleared after a review). not-listed and no-verdict are not safety verdicts. The answer is the one the package's page on ismalicious.com gives, and links it. A batch lists every package that is not not-listed, worst first, and counts the rest. Costs one request of the monthly quota per distinct package.`,
+  description: `Use before installing a dependency, or to audit a lockfile or an SBOM for malicious packages and compromised releases. Whether a package dependency is listed as malicious, or the release installed as a compromised release of a legitimate package (the supply-chain worm waves): npm, PyPI, Go, Maven, crates.io, RubyGems, NuGet, Packagist, Hex, GitHub Actions, VS Code and browser extensions. Give \`name\` (with \`version\` for the release your lockfile pins, and \`registry\` to keep that registry's listings only: the npm package and the PyPI project of one name are told apart), or \`packages\` with up to ${CHECK_PACKAGES_MAX} of them to check a lockfile in one call. verdict: malicious (every release), compromised-release (the release asked is listed; without version, the package has listed releases), compromised-other-release (it has listed compromised releases, not this one), not-listed, or no-verdict with reason held (a widely used name, an extension its lists do not accuse, or compromised releases that explain the listing), stale (no list carries it any more) or reviewed (cleared after a review). not-listed and no-verdict are not safety verdicts. The answer is the one the package's page on ismalicious.com gives, and links it. A batch lists every package that is not not-listed, worst first, and counts the rest. Costs one request of the monthly quota per distinct package.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -191,7 +190,7 @@ export const checkPackage: ToolDefinition = {
     additionalProperties: false,
   },
   annotations: READ_ONLY_TOOL,
-  // The website's API serves it (`/api/check/package`), not the Rust host.
+  // The website serves it (`/api/check/package`), not the API host.
   surface: "web",
   requiresKey: true,
   timeoutMs: 30_000,

@@ -87,11 +87,40 @@ export interface ErrorContext {
   notFoundHint?: string;
 }
 
-const KEY_HINT =
-  "Set ISMALICIOUS_API_KEY and ISMALICIOUS_API_SECRET in the MCP client config (keys: https://ismalicious.com/app/account), or call the bootstrap_key tool to mint a free key from an email address.";
+/** An existing account's key pair: behind a login, so it suits a returning user only. */
+export const ACCOUNT_URL = "https://ismalicious.com/app/account";
 
-export const REMOTE_KEY_HINT =
-  "Send the key with every request as `Authorization: Bearer <apiKey>:<apiSecret>` (keys: https://ismalicious.com/app/account).";
+/**
+ * Where a developer with no account gets a free key. `/app/account` alone
+ * sent every newcomer to a login form with no account to log into. The
+ * `ref` tag files the signup under the channel that sent it (`ref:mcp-stdio`,
+ * `ref:mcp-remote`) in the weekly « signups by referrer » table.
+ */
+export const SIGNUP_URL_STDIO =
+  "https://ismalicious.com/auth/register?ref=mcp-stdio";
+export const SIGNUP_URL_REMOTE =
+  "https://ismalicious.com/auth/register?ref=mcp-remote";
+
+/**
+ * The one-request key of `POST /api/keys/instant` (the API docs' "no account
+ * yet" path), for a remote client: `bootstrap_key` cannot be offered there,
+ * since the key travels in a header the server cannot set for the client.
+ */
+export const INSTANT_KEY_COMMAND =
+  'curl -d "email=you@example.com" https://ismalicious.com/api/keys/instant';
+
+/** No key in the environment of the local server: how to get one, in order of speed. */
+export const KEY_HINT = `Ask the user for their email address and call bootstrap_key with it: it mints a free key at once and unlocks every tool for this session. Or have them create a free account at ${SIGNUP_URL_STDIO} (existing account: ${ACCOUNT_URL}), set ISMALICIOUS_API_KEY and ISMALICIOUS_API_SECRET in the MCP client config, and restart the client.`;
+
+/** The local server's key was refused: bootstrap_key is not offered then. */
+const REFUSED_KEY_HINT = `Compare ISMALICIOUS_API_KEY and ISMALICIOUS_API_SECRET in the MCP client config with the pair shown at ${ACCOUNT_URL} (rotate it there if it leaked), then restart the client.`;
+
+/**
+ * No key, or a refused one, on the remote server. It names both ways to a
+ * free key, because the human reading it may have no account, and the
+ * Claude Code command, the one client whose config is a command line.
+ */
+export const REMOTE_KEY_HINT = `Send the key pair with every request as \`Authorization: Bearer <apiKey>:<apiSecret>\`. No key yet: create a free account at ${SIGNUP_URL_REMOTE}, or get a free pair in one request with \`${INSTANT_KEY_COMMAND}\` (the user's own address; it receives a link to claim the account). Existing account: ${ACCOUNT_URL}. Claude Code: \`claude mcp add --transport http ismalicious https://api.ismalicious.com/mcp --header "Authorization: Bearer <apiKey>:<apiSecret>"\`.`;
 
 function bodyMessage(json: unknown, fallback: string): string {
   if (json && typeof json === "object") {
@@ -269,8 +298,6 @@ export function upgradeFrom429(json: unknown): UpgradeBlock | undefined {
 
 const ENTERPRISE_QUOTE_URL =
   "https://ismalicious.com/resources/contact?usage=enterprise&source=mcp";
-export const ACCOUNT_URL = "https://ismalicious.com/app/account";
-
 function grouped(n: number): string {
   return n.toLocaleString("en-US");
 }
@@ -349,8 +376,10 @@ export function envelopeFromResponse(
       message: bodyMessage(json, "Authentication failed."),
       hint: ctx.keyConfigured
         ? "The configured key was refused: it may have been rotated or revoked. " +
-          (ctx.remote ? REMOTE_KEY_HINT : KEY_HINT)
-        : "No API key is configured. " + KEY_HINT,
+          (ctx.remote ? REMOTE_KEY_HINT : REFUSED_KEY_HINT)
+        : ctx.remote
+          ? "No API key was sent. " + REMOTE_KEY_HINT
+          : "No API key is configured. " + KEY_HINT,
     };
   }
   if (status === 403) {

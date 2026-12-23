@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { capResult, MAX_RESULT_BYTES } from "../cap.js";
+import { RECOMMENDED_ACTIONS, relayedAction } from "../action.js";
 import {
   buildHeadline,
   detectIndicatorType,
@@ -30,14 +31,20 @@ describe("projectCheckIndicator", () => {
     const p = projectCheckIndicator("45.148.10.242", ipFixture);
     expect(size(p)).toBeLessThanOrEqual(MAX_RESULT_BYTES);
     expect(p.type).toBe("ip");
-    expect(p.verdict).toBe("malicious");
-    expect(p.recommendedAction).toBe("block");
-    expect(p.malicious).toBe(true);
+    // D-9 (2026-12-18): a high risk level without the explicit flag is the
+    // API's `escalate`, relayed as is; it read `block` here until 0.12.0.
+    expect(ipFixture.evidence.recommendedAction).toBe("escalate");
+    expect(p.verdict).toBe("suspicious");
+    expect(p.recommendedAction).toBe("escalate");
+    expect(p.malicious).toBe(false);
+    expect(p.risk?.level).toBe("high");
     expect(p.blocklist.listed).toBe(true);
     expect(p.blocklist.sources.length).toBeLessThanOrEqual(10);
     expect(p.blocklist.hits).toBeGreaterThanOrEqual(p.blocklist.sources.length);
     expect(p.network?.countryCode).toBeDefined();
-    expect(p.headline).toMatch(/flagged malicious by \d+ sources?/);
+    expect(p.headline).toMatch(
+      /^45\.148\.10\.242 is listed by \d+ sources at high risk; escalate to an analyst before blocking; risk 66\/100/,
+    );
     expect(p.reportUrl).toBe(
       "https://ismalicious.com/report?query=45.148.10.242",
     );
@@ -64,6 +71,7 @@ describe("projectCheckIndicator", () => {
       malicious: false,
       reputation: { malicious: 0, suspicious: 0, harmless: 0, undetected: 0 },
       sources: [],
+      evidence: { verdict: "safe", recommendedAction: "allow" },
     });
     expect(p.verdict).toBe("not_listed");
     expect(p.recommendedAction).toBe("unverified");
@@ -89,7 +97,27 @@ describe("projectCheckIndicator", () => {
       expect(["malicious", "suspicious", "not_listed", "unknown"]).toContain(
         p.verdict,
       );
-      expect(["block", "review", "unverified"]).toContain(p.recommendedAction);
+      expect(RECOMMENDED_ACTIONS).toContain(p.recommendedAction);
+    }
+  });
+
+  it("relays the API's own action on every committed fixture (D-9 parity)", () => {
+    for (const [indicator, fixture] of [
+      ["45.148.10.242", ipFixture],
+      ["mo3i5n46.de", domainFixture],
+      ["13.107.6.152", cloudOnlyFixture],
+      ["20.55.12.9", mixedFixture],
+      [hashFixture.hashInfo.sha256, hashFixture],
+      ["cold.example", domainFastPending],
+      [hashFastPending.hashInfo.hash, hashFastPending],
+    ] as const) {
+      const api = fixture.evidence.recommendedAction;
+      const p = projectCheckIndicator(indicator, fixture);
+      expect(p.recommendedAction).toBe(api === "allow" ? "unverified" : api);
+      expect(p.recommendedAction).toBe(relayedAction(api));
+      expect(p.malicious).toBe(fixture.malicious);
+      if (p.verdict !== "unknown")
+        expect(p.risk?.level).toBe(fixture.riskScore.level);
     }
   });
 
@@ -100,6 +128,7 @@ describe("projectCheckIndicator", () => {
       sources: [],
       knownGood: true,
       hashInfo: { nsrl: true },
+      evidence: { verdict: "safe", recommendedAction: "allow" },
     });
     expect(good.type).toBe("hash");
     // NSRL says what the file is, not that it is harmless: not listed, and
@@ -114,6 +143,7 @@ describe("projectCheckIndicator", () => {
       malicious: false,
       reputation: { malicious: 0, suspicious: 2 },
       sources: [{ name: "x", type: "hash" }, { name: "y" }],
+      evidence: { verdict: "medium", recommendedAction: "review" },
     });
     expect(sus.verdict).toBe("suspicious");
     expect(sus.recommendedAction).toBe("review");
@@ -123,10 +153,11 @@ describe("projectCheckIndicator", () => {
     ]);
   });
 
-  it("sends a hash NSRL knows and a feed lists to review, never to block", () => {
+  it("relays the analyst action the API gives a hash NSRL knows and a feed lists, never block", () => {
     // `/check?hash=` keeps `malicious: true` for the feed listing and adds
-    // `knownGood` for NSRL: the two contradict, and the API leaves the call
-    // to the reader.
+    // `knownGood` for NSRL: the two contradict, so the API's ladder skips
+    // its `block` rung (`data_trust.rs`, 0.12.0) and answers `escalate` at
+    // this level.
     const sha = "b".repeat(64);
     const p = projectCheckIndicator(sha, {
       malicious: true,
@@ -139,11 +170,13 @@ describe("projectCheckIndicator", () => {
       ],
       hashInfo: { hashType: "sha256", hash: sha, nsrl: true },
       riskScore: { score: 85, level: "critical" },
+      evidence: { verdict: "critical", recommendedAction: "escalate" },
     });
     expect(p.type).toBe("hash");
     expect(p.verdict).toBe("suspicious");
-    expect(p.recommendedAction).toBe("review");
-    expect(p.malicious).toBe(false);
+    expect(p.recommendedAction).toBe("escalate");
+    // The API's flag, as `check_indicators` relays it.
+    expect(p.malicious).toBe(true);
     expect(p.blocklist.listed).toBe(true);
     expect(p.blocklist.hits).toBe(2);
     expect(p.flags.knownGood).toBe(true);
@@ -189,6 +222,7 @@ describe("projectCheckIndicator", () => {
       knownGood: false,
       reputation: { malicious: 1 },
       sources: [{ name: "feed-a", type: "hash" }],
+      evidence: { verdict: "critical", recommendedAction: "block" },
     });
     expect(p.verdict).toBe("malicious");
     expect(p.recommendedAction).toBe("block");
@@ -215,10 +249,12 @@ describe("projectCheckIndicator", () => {
       blocklistHits: 0,
       hashInfo: { hashType: "sha256", hash: sha },
       riskScore: { score: 5, level: "safe", summary },
+      evidence: { verdict: "unknown", recommendedAction: "review" },
     });
     expect(p.type).toBe("hash");
     expect(p.verdict).toBe("unknown");
-    expect(p.recommendedAction).toBe("unverified");
+    // The API's action for a hash nothing has seen: look, never allow.
+    expect(p.recommendedAction).toBe("review");
     expect(p.risk).toEqual({ summary });
     expect(p.headline).toBe(
       `${sha} is unknown to our sources: no evidence either way, which is not a safety verdict.`,
@@ -231,7 +267,8 @@ describe("projectCheckIndicator", () => {
     const p = projectCheckIndicator("13.107.6.152", cloudOnlyFixture);
     expect(size(p)).toBeLessThanOrEqual(MAX_RESULT_BYTES);
     expect(p.verdict).toBe("not_listed");
-    expect(p.recommendedAction).toBe("unverified");
+    // The API's: a low score reads `monitor` on its ladder.
+    expect(p.recommendedAction).toBe("monitor");
     expect(p.malicious).toBe(false);
     expect(p.blocklist).toEqual({ hits: 0, listed: false, sources: [] });
     expect(p.infrastructure).toEqual({
@@ -292,7 +329,7 @@ describe("projectCheckIndicator", () => {
         },
         { name: "Ad hosts", category: "ads", threatClass: "policy" },
       ],
-      riskScore: { level: "high" },
+      evidence: { verdict: "safe", recommendedAction: "allow" },
     });
     expect(p.verdict).toBe("not_listed");
     expect(p.recommendedAction).toBe("unverified");
@@ -331,6 +368,7 @@ describe("projectCheckIndicator", () => {
       malicious: true,
       reputation: { malicious: 1 },
       sources: [{ name: "C2 feed", category: "c2" }],
+      evidence: { verdict: "critical", recommendedAction: "block" },
       attribution: {
         c2Frameworks: [
           {
@@ -378,7 +416,8 @@ describe("projectCheckIndicator", () => {
   it("returns unknown for a body that is not a check document", () => {
     const p = projectCheckIndicator("1.2.3.4", { error: "weird" });
     expect(p.verdict).toBe("unknown");
-    expect(p.recommendedAction).toBe("unverified");
+    // No action from the API: `review`, the default `bulk.rs` applies too.
+    expect(p.recommendedAction).toBe("review");
   });
 
   it("truncates the source list and says so", () => {
@@ -510,8 +549,9 @@ describe("projectCheckIndicator: what an agent cites", () => {
       pending: ["dns", "whois", "geo", "otx"],
     });
     expect(p.verdict).toBe("suspicious");
+    expect(p.recommendedAction).toBe("monitor");
     expect(p.headline).toBe(
-      "cold.example is flagged suspicious by 1 source; risk 24/100. Not cached yet: dns, whois, geo, otx; one re-check after a few seconds may complete them. If they are still pending then, this answer stands: do not re-check again.",
+      "cold.example is listed by 1 source at low risk; monitor it; risk 24/100. Not cached yet: dns, whois, geo, otx; one re-check after a few seconds may complete them. If they are still pending then, this answer stands: do not re-check again.",
     );
     expect(
       projectCheckIndicator("1.2.3.4", ipFixture).meta?.pending,
@@ -541,7 +581,7 @@ describe("projectCheckIndicator: what an agent cites", () => {
     expect(p).toMatchObject({
       type: "hash",
       verdict: "unknown",
-      recommendedAction: "unverified",
+      recommendedAction: "review",
       malicious: false,
       lookupStatus: "unknown",
       meta: { enrichment: "fast", pending: ["circl"] },
@@ -565,159 +605,84 @@ describe("projectCheckIndicator: what an agent cites", () => {
   });
 });
 
-describe("verdictFromCheck mirrors gate.rs", () => {
-  it("five suspicious hits count as malicious, one as suspicious", () => {
-    expect(verdictFromCheck({ reputation: { suspicious: 5 } })).toBe(
-      "malicious",
-    );
-    expect(verdictFromCheck({ reputation: { suspicious: 1 } })).toBe(
+describe("verdictFromCheck reads the API's action (D-9)", () => {
+  const doc = (
+    recommendedAction: string | undefined,
+    sources: unknown[] = [],
+  ) => ({
+    malicious: false,
+    sources,
+    ...(recommendedAction ? { evidence: { recommendedAction } } : {}),
+  });
+  it("maps each action to one verdict word", () => {
+    expect(verdictFromCheck(doc("block"))).toBe("malicious");
+    expect(verdictFromCheck(doc("escalate"))).toBe("suspicious");
+    expect(verdictFromCheck(doc("review"))).toBe("suspicious");
+    expect(verdictFromCheck(doc("allow"))).toBe("not_listed");
+  });
+  it("calls monitor suspicious on a threat listing, not listed otherwise", () => {
+    expect(verdictFromCheck(doc("monitor", [{ name: "a" }]))).toBe(
       "suspicious",
     );
-    expect(verdictFromCheck({ reputation: { suspicious: 0 } })).toBe(
-      "not_listed",
-    );
+    expect(verdictFromCheck(doc("monitor"))).toBe("not_listed");
+    for (const threatClass of ["infrastructure", "policy", "allowlist"]) {
+      expect(
+        verdictFromCheck(doc("monitor", [{ name: "a", threatClass }])),
+      ).toBe("not_listed");
+    }
+  });
+  it("never computes a verdict of its own from counters, flags or levels", () => {
+    // What the ladder of 0.11 read as malicious, with no action from the API.
+    for (const body of [
+      { malicious: true, sources: [{ name: "a" }] },
+      { reputation: { malicious: 3, suspicious: 0 } },
+      { reputation: { suspicious: 5 } },
+      {
+        malicious: false,
+        sources: [{ name: "a" }],
+        riskScore: { level: "critical" },
+      },
+    ]) {
+      expect(verdictFromCheck(body)).toBe("unknown");
+      expect(projectCheckIndicator("1.2.3.4", body).recommendedAction).toBe(
+        "review",
+      );
+    }
+    // The flag says nothing the action does not: the action decides.
+    expect(
+      verdictFromCheck({
+        ...doc("escalate", [{ name: "a" }]),
+        malicious: true,
+      }),
+    ).toBe("suspicious");
     expect(verdictFromCheck({})).toBe("unknown");
   });
-  it("reads lookupStatus before the zeroed counters of an unseen hash", () => {
+  it("reads lookupStatus before the action of an unseen hash", () => {
     const miss = {
       malicious: false,
       lookupStatus: "unknown",
       reputation: { malicious: 0, suspicious: 0 },
       sources: [],
+      evidence: { verdict: "unknown", recommendedAction: "review" },
     };
     expect(verdictFromCheck(miss)).toBe("unknown");
     // NSRL membership is evidence of what the file is: it is known, and no
     // threat source lists it. Not a safety verdict.
-    expect(verdictFromCheck({ ...miss, knownGood: true })).toBe("not_listed");
-    expect(verdictFromCheck({ ...miss, lookupStatus: "known" })).toBe(
+    const known = { ...miss, evidence: { recommendedAction: "allow" } };
+    expect(verdictFromCheck({ ...known, knownGood: true })).toBe("not_listed");
+    expect(verdictFromCheck({ ...known, lookupStatus: "known" })).toBe(
       "not_listed",
     );
-  });
-  it("never calls a cited indicator not listed when reputation counts are missing", () => {
-    expect(
-      verdictFromCheck({
-        malicious: false,
-        sources: [{ name: "a" }],
-        riskScore: { level: "high" },
-      }),
-    ).toBe("malicious");
-    expect(
-      verdictFromCheck({
-        malicious: false,
-        sources: [{ name: "a" }],
-        riskScore: { level: "low" },
-      }),
-    ).toBe("suspicious");
-    expect(verdictFromCheck({ malicious: false, sources: [] })).toBe(
-      "not_listed",
-    );
-  });
-  it("never calls a cited indicator not listed, even with zeroed reputation counts", () => {
-    // The gate says `clean` for this document; a threat listing is not
-    // « not listed », so the risk level decides, as without counters.
-    const cited = {
-      malicious: false,
-      reputation: { malicious: 0, suspicious: 0 },
-      sources: [{ name: "a" }],
-    };
-    expect(verdictFromCheck({ ...cited, riskScore: { level: "low" } })).toBe(
-      "suspicious",
-    );
-    expect(
-      verdictFromCheck({ ...cited, riskScore: { level: "critical" } }),
-    ).toBe("malicious");
-    // Non-threat listings with zeroed counters stay not listed.
-    expect(
-      verdictFromCheck({
-        ...cited,
-        sources: [{ name: "CIRCL HashLookup", threatClass: "allowlist" }],
-      }),
-    ).toBe("not_listed");
-  });
-  it("ignores infrastructure, policy and allowlist listings in the fallback", () => {
-    for (const threatClass of ["infrastructure", "policy", "allowlist"]) {
-      expect(
-        verdictFromCheck({
-          malicious: false,
-          sources: [{ name: "a", threatClass }],
-          riskScore: { level: "high" },
-        }),
-      ).toBe("not_listed");
-    }
-    expect(
-      verdictFromCheck({
-        malicious: false,
-        sources: [
-          { name: "a", threatClass: "infrastructure" },
-          { name: "b", threatClass: "threat" },
-        ],
-        riskScore: { level: "low" },
-      }),
-    ).toBe("suspicious");
-    // An explicit malicious flag or reputation counts still win.
-    expect(
-      verdictFromCheck({
-        malicious: true,
-        sources: [{ name: "a", threatClass: "infrastructure" }],
-      }),
-    ).toBe("malicious");
   });
 });
 
-describe("verdictFromCheck and NSRL", () => {
-  const listed = {
-    malicious: true,
-    knownGood: true,
-    lookupStatus: "known",
-    sources: [{ name: "feed-a" }],
-  };
-  it("caps malicious at suspicious whichever rule reached it", () => {
-    // The explicit flag, the reputation counts and the risk-level fallback.
-    expect(verdictFromCheck(listed)).toBe("suspicious");
-    expect(
-      verdictFromCheck({
-        knownGood: true,
-        reputation: { malicious: 3, suspicious: 0 },
-      }),
-    ).toBe("suspicious");
-    expect(
-      verdictFromCheck({
-        knownGood: true,
-        reputation: { malicious: 0, suspicious: 5 },
-      }),
-    ).toBe("suspicious");
-    expect(
-      verdictFromCheck({
-        malicious: false,
-        knownGood: true,
-        sources: [{ name: "a" }],
-        riskScore: { level: "critical" },
-      }),
-    ).toBe("suspicious");
-  });
-  it("leaves the other verdicts alone", () => {
-    expect(
-      verdictFromCheck({
-        knownGood: true,
-        reputation: { malicious: 0, suspicious: 2 },
-      }),
-    ).toBe("suspicious");
-    expect(
-      verdictFromCheck({ malicious: false, knownGood: true, sources: [] }),
-    ).toBe("not_listed");
-    expect(
-      verdictFromCheck({
-        malicious: false,
-        knownGood: true,
-        sources: [{ name: "a", threatClass: "allowlist" }],
-        riskScore: { level: "high" },
-      }),
-    ).toBe("not_listed");
-  });
-  it("only a true flag counts", () => {
-    for (const knownGood of [false, undefined, "true", 1, null]) {
-      expect(verdictFromCheck({ ...listed, knownGood })).toBe("malicious");
-    }
+describe("relayedAction", () => {
+  it("relays the API's vocabulary, allow as unverified, anything else as review", () => {
+    for (const a of ["block", "escalate", "review", "monitor", "unverified"])
+      expect(relayedAction(a)).toBe(a);
+    expect(relayedAction("allow")).toBe("unverified");
+    for (const a of [undefined, null, 3, "", "quarantine", "BLOCK"])
+      expect(relayedAction(a)).toBe("review");
   });
 });
 
@@ -783,7 +748,46 @@ describe("buildHeadline and NSRL", () => {
         knownGood: true,
         delisted: false,
       }),
-    ).toBe("h is flagged suspicious by 0 sources.");
+    ).toBe(
+      "h is not listed by a threat source, yet its signals call for review.",
+    );
+  });
+});
+
+describe("buildHeadline and the API's action", () => {
+  it("words escalate and monitor, with or without a listing", () => {
+    const base = { knownGood: false, delisted: false, riskScore: 79 };
+    expect(
+      buildHeadline("1.2.3.4", "suspicious", {
+        ...base,
+        hits: 20,
+        action: "escalate",
+        level: "high",
+      }),
+    ).toBe(
+      "1.2.3.4 is listed by 20 sources at high risk; escalate to an analyst before blocking; risk 79/100.",
+    );
+    expect(
+      buildHeadline("1.2.3.4", "suspicious", {
+        ...base,
+        hits: 0,
+        action: "escalate",
+        level: "critical",
+      }),
+    ).toBe(
+      "1.2.3.4 is rated critical risk without a threat listing; escalate to an analyst before blocking; risk 79/100.",
+    );
+    expect(
+      buildHeadline("a.example", "suspicious", {
+        ...base,
+        riskScore: 24,
+        hits: 1,
+        action: "monitor",
+        level: "low",
+      }),
+    ).toBe(
+      "a.example is listed by 1 source at low risk; monitor it; risk 24/100.",
+    );
   });
 });
 

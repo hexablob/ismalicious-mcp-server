@@ -155,11 +155,11 @@ describe("X-Ismalicious-Tool on the wire", () => {
 });
 
 describe("surfaces", () => {
-  it("sends the inbox tools to rustBaseUrl, with the key, and the rest to baseUrl", async () => {
+  it("sends the inbox tools to keyedBaseUrl, with the key, and the rest to baseUrl", async () => {
     const api = await localApi();
     const server = createServer({
       baseUrl: `${api.origin}/api`,
-      rustBaseUrl: `${api.origin}/rust`,
+      keyedBaseUrl: `${api.origin}/rust`,
       apiKeyHeader: "abc",
     });
     await server.handle(call("list_alerts", ARGS.list_alerts, 1));
@@ -320,7 +320,7 @@ describe("result cache", () => {
     );
     expect(http.get).toHaveBeenCalledTimes(1);
     expect(first.meta.cached).toBeUndefined();
-    expect(second.verdict).toBe("malicious");
+    expect(second.verdict).toBe("suspicious");
     expect(second.meta).toMatchObject({
       cached: true,
       ageSec: 12,
@@ -828,8 +828,8 @@ describe("in-flight de-duplication", () => {
     const [ra, rb] = await Promise.all([a, b]);
     expect(ra?.id).toBe(1);
     expect(rb?.id).toBe(2);
-    expect(parsed(ra).verdict).toBe("malicious");
-    expect(parsed(rb).verdict).toBe("malicious");
+    expect(parsed(ra).verdict).toBe("suspicious");
+    expect(parsed(rb).verdict).toBe("suspicious");
   });
 
   it("hands a caller sharing another's request its own input", async () => {
@@ -886,7 +886,7 @@ describe("in-flight de-duplication", () => {
     release(response(200, ipFixture));
     const rb = await b;
     expect(rb?.id).toBe(2);
-    expect(parsed(rb).verdict).toBe("malicious");
+    expect(parsed(rb).verdict).toBe("suspicious");
     expect(http.get).toHaveBeenCalledTimes(1);
   });
 

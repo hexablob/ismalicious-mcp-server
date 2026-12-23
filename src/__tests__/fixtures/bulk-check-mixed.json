@@ -113,6 +113,7 @@
       "lookupStatus": "found",
       "analystStatus": "new",
       "observedAt": "2026-09-30T12:00:00+00:00",
+      "firstSeen": "2026-09-01T00:00:00Z",
       "recommendedAction": "review"
     },
     {
@@ -187,6 +188,7 @@
       "lookupStatus": "found",
       "analystStatus": "new",
       "observedAt": "2026-09-30T12:00:00+00:00",
+      "firstSeen": "2026-09-01T00:00:00Z",
       "recommendedAction": "block"
     },
     {
@@ -226,6 +228,7 @@
       "lookupStatus": "found",
       "analystStatus": "new",
       "observedAt": "2026-09-30T12:00:00+00:00",
+      "firstSeen": "2026-09-01T00:00:00Z",
       "recommendedAction": "review"
     },
     {

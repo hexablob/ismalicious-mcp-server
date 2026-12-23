@@ -1,7 +1,7 @@
 /**
  * `get_cve` and `recent_cves` projections.
  *
- * Every field the Rust enrichment added in v0.2 (EPSS, KEV, exploitation
+ * Every field the enrichment added in v0.2 (EPSS, KEV, exploitation
  * evidence, references) is optional here, so the server keeps working against
  * an API that has not been redeployed yet — it just says less.
  *
@@ -177,7 +177,7 @@ export const CVE_NOT_FOUND_HINT =
   "The canonical CVE route is GET /cve?id=CVE-YYYY-NNNNN (alias GET /cve/{id}); it also takes an external id (GHSA, PYSEC, GO, EUVD, USN…). /check/cve, /vulnerability/{id} and /vulnerabilities/{id} do not exist. A 404 here means the id is not in the catalog yet.";
 
 /**
- * An external id `get_cve` accepts, by its full shape (the Rust accept-list,
+ * An external id `get_cve` accepts, by its full shape (the API's accept-list,
  * `external_ids::scheme_of`, is the authority; this mirrors it so a malformed
  * id never spends a request): GHSA, PYSEC, GO, RUSTSEC, PSF, EEF, JLSEC,
  * RSEC, HSEC, OSEC, DRUPAL, CURL, BIT, MAL, ASB/PUB, OSV, GSD, AZL, CGA,

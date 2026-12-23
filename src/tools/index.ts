@@ -7,11 +7,10 @@
  * `watch_domain`, `watch_dependencies`, `ack_finding`, then the alert inbox:
  * `list_alerts`, `ack_alert`, then `detection_rules`, added in 0.9.0, then
  * `check_package`, added in 0.11.0; `bootstrap_key` stays last).
- * `MCP_TOOLS` mirrors `apps/rust-api/src/infra/client.rs` and
- * `apps/web/lib/growth-metrics-constants.ts`, in this order. A Rust test reads
- * the first `name: "…"` of every tool file in this directory (so helpers
- * belong elsewhere); `__tests__/tools-parity.test.ts` checks all three lists
- * from this package's suite.
+ * The API and the website keep the same list, in this order. A test of theirs
+ * reads the first `name: "…"` of every tool file in this directory (so
+ * helpers belong elsewhere); `__tests__/tools-parity.test.ts` checks all
+ * three lists from this package's suite.
  */
 
 import { ackAlert } from "./ack-alert.js";
